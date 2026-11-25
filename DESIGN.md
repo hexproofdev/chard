@@ -74,6 +74,22 @@ target and runtime selections.
 **Each arm publishes what built it:** its argv, its exit status and, where it ran, its run
 record.
 
+**A profile flag the driver refuses is left out of the line.** A compiler older than one flag of
+a profile would otherwise fail every measured build. Before any probe, chard hands the driver
+the profile's whole line over a one-line program. A word a tool refuses on its own stderr is
+taken out and the line tried again, until it builds. The run measures the rest of the line, and
+`profile.rejected_flags` names each flag left out, with the tool and its line. Only the measured
+builds and a check's regime arm lose the flag. A check whose controls force it still tries it,
+and reads what its own triple gives: `unsupported` where the driver refuses the control too.
+
+The line is left as given, and its builds read `build-failed`, where:
+
+- a refused word selects the target, the runtime, the headers or the linker;
+- the refusal does not single out a whole word: half of a two-word option, one item of a `-Wl,`
+  list of several, or a bare `-z` named fewer times than the line hands it to the linker;
+- every word of `--cxxflags` is refused, since an empty list means the C flags;
+- the line still does not build without the refused words.
+
 ## Four observation channels
 
 | channel | reads | examples |

@@ -8,7 +8,7 @@
 
 #![no_main]
 
-use chard::report::digest::{Digest, derive, meaning, of_read};
+use chard::report::digest::{Digest, REJECTED_FLAGS_CLAUSE, derive, meaning, of_read};
 use chard::report::{ConsistencyStatus, flags_source};
 use libfuzzer_sys::{fuzz_mutator, fuzz_target};
 use serde_json::{Map, Value};
@@ -135,8 +135,19 @@ fn check_closes(digest: &Digest, report: &Value) {
         .pointer("/profile/id")
         .and_then(Value::as_str)
         .is_some_and(|id| id.contains("+env:"));
+    // The clause a profile with rejected flags adds to meaning's sentence.
+    let rejected = report
+        .pointer("/profile/rejected_flags")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| !flags.is_empty());
+    let sentence = meaning(source, config, env).map(|mut sentence| {
+        if rejected {
+            sentence.push_str(REJECTED_FLAGS_CLAUSE);
+        }
+        sentence
+    });
     assert_eq!(
-        meaning(source, config, env).as_ref(),
+        sentence.as_ref(),
         Ok(&digest.profile.meaning),
         "the profile's sentence is not meaning's"
     );

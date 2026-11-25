@@ -52,6 +52,7 @@ fn bare_profile() -> Profile {
         cxxflags: Vec::new(),
         ldflags: Vec::new(),
         toolchain_note: None,
+        rejected_flags: Vec::new(),
         compiler_environment: chard::compile::CompilerEnvironment::of_this_run(),
     }
 }

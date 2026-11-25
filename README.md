@@ -27,7 +27,9 @@ chard table chard-cc-bare.json    # a row per protection
 `measure` writes `chard-<cc>-<profile>.json`, or the file `-o` names; `--cc` names the compiler.
 The profiles: `bare` is the compiler's defaults, `bare-optimized` adds `-O2`, `openssf-tldr`
 uses the TL;DR flags of the [OpenSSF guide][openssf], and `explicit` measures the `--flags`,
-`--cxxflags` and `--ldflags` you give. The compiler runs in a cleared environment; `--env
+`--cxxflags` and `--ldflags` you give. A profile flag the compiler or linker refuses is left out
+of the measured builds and named in the report (`profile.rejected_flags`); [`DESIGN.md`](DESIGN.md)
+says which refused flags are kept. The compiler runs in a cleared environment; `--env
 NAME=VALUE` passes a variable through.
 
 In the table, `--` is off and `?` withheld; the letter says what a verdict rests on (`x` a run,

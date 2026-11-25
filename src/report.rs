@@ -280,7 +280,8 @@ pub mod flags_source {
     pub const NONE: &str = "none";
     /// Flags chard supplies itself to make a probe's condition observable.
     pub const ENABLING_CONDITION: &str = "chard-enabling-condition";
-    /// The OpenSSF guide's recommended block, verbatim.
+    /// The OpenSSF guide's recommended block, less any flag a driver of the run refused
+    /// (`Profile::rejected_flags`).
     pub const OPENSSF_GUIDE: &str = "openssf-guide";
     /// Flags the operator passed on the command line, whatever assembled them.
     pub const USER: &str = "user";
@@ -2394,17 +2395,60 @@ pub struct ProfileFlagRejection {
     pub cells_attempted: usize,
 }
 
+impl SuppliedBy {
+    /// Who supplied `profile`'s flags.
+    #[must_use]
+    pub fn of(profile: &Profile) -> Self {
+        if profile.flags_source == flags_source::USER {
+            Self::Operator
+        } else {
+            Self::BuiltInProfile
+        }
+    }
+
+    /// The provenance a rejected flag's diagnostic opens with.
+    #[must_use]
+    pub fn whose(self, profile_id: &str) -> String {
+        match self {
+            Self::BuiltInProfile => {
+                format!("this toolchain rejects a flag the {profile_id} profile supplies")
+            }
+            Self::Operator => "a flag the operator supplied is rejected".to_owned(),
+        }
+    }
+}
+
+/// The `context` of the diagnostic that names one profile flag a driver refused and the
+/// run's measured builds were made without ([`Profile::rejected_flags`]).
+pub const PROFILE_FLAG_REMOVED: &str = "profile-flag-removed";
+
+/// One [`PROFILE_FLAG_REMOVED`] warning per entry of [`Profile::rejected_flags`], in its
+/// order: the provenance, the tool and the flag, what the run did, and the line as read.
+#[must_use]
+pub fn removed_flag_diagnostics(profile: &Profile) -> Vec<Diagnostic> {
+    let whose = SuppliedBy::of(profile).whose(&profile.id);
+    profile
+        .rejected_flags
+        .iter()
+        .map(|rejected| Diagnostic {
+            severity: Severity::Warning,
+            message: format!(
+                "{whose}: {} refused {}, so `profile.{}` omits it and the measured builds \
+                 were made without it; the line: {}",
+                rejected.tool, rejected.flag, rejected.list, rejected.line
+            ),
+            context: Some(PROFILE_FLAG_REMOVED.to_owned()),
+            rejection: None,
+        })
+        .collect()
+}
+
 impl ProfileFlagRejection {
     /// The diagnostic's message: the provenance first, then the tool and the flag, the
     /// count against the cells attempted, and the line as read.
     #[must_use]
     pub fn sentence(&self, profile_id: &str) -> String {
-        let whose = match self.supplied_by {
-            SuppliedBy::BuiltInProfile => {
-                format!("this toolchain rejects a flag the {profile_id} profile supplies")
-            }
-            SuppliedBy::Operator => "a flag the operator supplied is rejected".to_owned(),
-        };
+        let whose = self.supplied_by.whose(profile_id);
         format!(
             "{whose}: {} refused {} in {} of the {} checks attempted, each published \
              build-failed; the line, as first read on {}: {}",
@@ -2422,11 +2466,7 @@ impl ProfileFlagRejection {
 /// build refused, the one that withheld the most cells first, then by tool and flag.
 #[must_use]
 pub fn profile_flag_rejections(observations: &[Observation], profile: &Profile) -> Vec<Diagnostic> {
-    let supplied_by = if profile.flags_source == flags_source::USER {
-        SuppliedBy::Operator
-    } else {
-        SuppliedBy::BuiltInProfile
-    };
+    let supplied_by = SuppliedBy::of(profile);
     let mut groups: BTreeMap<(String, String), ProfileFlagRejection> = BTreeMap::new();
     for o in observations
         .iter()
@@ -2565,7 +2605,8 @@ pub const OPENSSF_TLDR_ID: &str = "openssf-tldr";
 /// The profile a report was measured under. Serialized by hand so that
 /// `profile.guide_revision` and the published `profile.id` ([`Profile::published_id`])
 /// follow from the id. The guide revision is true of the flags because the one place that
-/// builds that id, `main::resolve_profile`, builds its flags with [`openssf_tldr_cflags`].
+/// builds that id, `main::resolve_profile`, builds its flags with [`openssf_tldr_cflags`];
+/// the lists are those rows less [`Profile::rejected_flags`].
 #[derive(Debug, Clone)]
 pub struct Profile {
     /// The profile's own id: `bare`, `bare-optimized`, `openssf-tldr` or
@@ -2581,6 +2622,11 @@ pub struct Profile {
     pub cxxflags: Vec<String>,
     pub ldflags: Vec<String>,
     pub toolchain_note: Option<String>,
+    /// The flags the profile was given that a driver of the run refused, which the three
+    /// lists therefore omit and no measured build was handed ([`Profile::without`]); a
+    /// control arm that forces one is still handed it. Empty on a profile the drivers took
+    /// whole.
+    pub rejected_flags: Vec<RejectedFlag>,
     /// The environment every toolchain invocation of the run received: the variables
     /// passed from chard's own environment by name, the `--env` pairs and the pins with
     /// their values. Part of the profile because a toolchain configured through its
@@ -2616,6 +2662,48 @@ impl Profile {
     pub fn guide_revision(&self) -> Option<&'static str> {
         (self.id == OPENSSF_TLDR_ID).then_some(crate::guide::REVISION)
     }
+
+    /// The profile with each of `rejected` taken out of the list it names, every occurrence,
+    /// and recorded in [`Profile::rejected_flags`] once. The id stays the one the profile was
+    /// resolved under: an explicit profile's digests the lists as they were given.
+    #[must_use]
+    pub fn without(mut self, rejected: &[RejectedFlag]) -> Self {
+        for flag in rejected {
+            let list = match flag.list {
+                RejectedFlag::CXXFLAGS => &mut self.cxxflags,
+                RejectedFlag::LDFLAGS => &mut self.ldflags,
+                _ => &mut self.cflags,
+            };
+            list.retain(|word| *word != flag.flag);
+            if !self.rejected_flags.contains(flag) {
+                self.rejected_flags.push(flag.clone());
+            }
+        }
+        self
+    }
+}
+
+/// A profile flag a driver of the run refused when it was handed the profile's whole line,
+/// so that the run's measured builds were made without it
+/// ([`crate::measure::refused_profile_flags`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RejectedFlag {
+    /// The list the flag was given in: [`Self::CFLAGS`], [`Self::CXXFLAGS`] or
+    /// [`Self::LDFLAGS`].
+    pub list: &'static str,
+    /// The flag as the profile gave it: `-Wl,--no-such-option` where the linker named
+    /// `--no-such-option`.
+    pub flag: String,
+    /// The program the refusal line names, as `measure::FlagRefusal::tool`.
+    pub tool: String,
+    /// The line the flag was refused on, relative to the work directory.
+    pub line: String,
+}
+
+impl RejectedFlag {
+    pub const CFLAGS: &'static str = "cflags";
+    pub const CXXFLAGS: &'static str = "cxxflags";
+    pub const LDFLAGS: &'static str = "ldflags";
 }
 
 impl Serialize for Profile {
@@ -2637,6 +2725,8 @@ impl Serialize for Profile {
             ldflags: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
             toolchain_note: Option<&'a str>,
+            #[serde(skip_serializing_if = "<[RejectedFlag]>::is_empty")]
+            rejected_flags: &'a [RejectedFlag],
             compiler_environment: &'a crate::compile::CompilerEnvironment,
         }
         let Profile {
@@ -2646,6 +2736,7 @@ impl Serialize for Profile {
             cxxflags,
             ldflags,
             toolchain_note,
+            rejected_flags,
             compiler_environment,
         } = self;
         Published {
@@ -2657,6 +2748,7 @@ impl Serialize for Profile {
             cxxflags,
             ldflags,
             toolchain_note: toolchain_note.as_deref(),
+            rejected_flags,
             compiler_environment,
         }
         .serialize(serializer)
@@ -16514,6 +16606,9 @@ pub fn inputs_of(report: &Report) -> InputIdentity<'_> {
         ldflags,
         // Prose.
         toolchain_note: _,
+        // What the drivers refused of the lists as given: the three lists above are what
+        // the builds were handed, and the toolchain that refused the rest is below.
+        rejected_flags: _,
         // Its `--env` pairs are in `profile_id` above; the pins are the chard build's, which
         // `harness_version` and `harness_revision` name.
         compiler_environment: _,
@@ -23914,6 +24009,7 @@ mod tests {
                 cxxflags: Vec::new(),
                 ldflags: Vec::new(),
                 toolchain_note: None,
+                rejected_flags: Vec::new(),
                 compiler_environment: crate::compile::CompilerEnvironment::of_this_run(),
             };
             assert_eq!(profile.guide_revision(), published, "{id}");
@@ -23959,6 +24055,7 @@ mod tests {
                 cxxflags: Vec::new(),
                 ldflags: Vec::new(),
                 toolchain_note: None,
+                rejected_flags: Vec::new(),
                 compiler_environment: crate::compile::CompilerEnvironment::of_this_run(),
             };
             let unexamined = profile_flags_unexamined(&profile, corpus_flags.iter().copied());
@@ -23996,6 +24093,7 @@ mod tests {
             cxxflags: vec!["-Wp,-D_GLIBCXX_ASSERTIONS".to_owned()],
             ldflags: vec!["-Wl,--build-id=sha1".to_owned()],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: crate::compile::CompilerEnvironment::of_this_run(),
         };
         assert_eq!(
@@ -24052,6 +24150,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: crate::compile::CompilerEnvironment::of_this_run(),
         }
     }

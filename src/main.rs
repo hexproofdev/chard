@@ -1296,7 +1296,7 @@ fn settle_profile(
     if target_arch == default_arch {
         return Ok(posed);
     }
-    let settled = resolve_profile(args, target_arch, config_files)?;
+    let settled = resolve_profile(args, target_arch, config_files)?.without(&posed.rejected_flags);
     if link_lines(&settled) != link_lines(&posed) {
         return Err(ConfigError(format!(
             "the profile {} resolves to different flags under {target_arch}, the target its flags select, than under {default_arch}, the driver's default",
@@ -1345,7 +1345,7 @@ fn refuse_on_witnessed_arch(
     config_files: &[String],
 ) -> Result<Profile> {
     for arch in witnessed.iter().filter(|arch| **arch != target_arch) {
-        let other = resolve_profile(args, arch, config_files)?;
+        let other = resolve_profile(args, arch, config_files)?.without(&profile.rejected_flags);
         if link_lines(&other) != link_lines(&profile) {
             return Err(ConfigError(format!(
                 "the profile {} resolves to different flags under {arch}, the architecture the driver's intrinsic macro dump names, than under {target_arch}, the one the arch gate read",
@@ -1435,6 +1435,7 @@ fn resolve_profile(args: &MeasureArgs, arch: &str, config_files: &[String]) -> R
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: config_note(),
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         }),
         // The compiler's own defaults, measured under the one condition several of
@@ -1454,6 +1455,7 @@ fn resolve_profile(args: &MeasureArgs, arch: &str, config_files: &[String]) -> R
                 None => "the compiler's own defaults with optimization enabled and nothing else"
                     .to_owned(),
             }),
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         }),
         report::OPENSSF_TLDR_ID => Ok(Profile {
@@ -1463,6 +1465,7 @@ fn resolve_profile(args: &MeasureArgs, arch: &str, config_files: &[String]) -> R
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         }),
         "explicit" => {
@@ -1476,6 +1479,7 @@ fn resolve_profile(args: &MeasureArgs, arch: &str, config_files: &[String]) -> R
                 cxxflags,
                 ldflags,
                 toolchain_note: None,
+                rejected_flags: Vec::new(),
                 compiler_environment: compile::CompilerEnvironment::of_this_run(),
             })
         }
@@ -1897,6 +1901,22 @@ fn measure(args: &MeasureArgs, ending: &mut Ending) -> Result<Closed> {
         .target_arch()
         .unwrap_or_else(|| env.kernel.arch.clone());
     let posed = resolve_profile(args, &default_arch, &detected.config_files)?;
+    // A flag the drivers refuse is taken out here, before anything is asked under the
+    // profile's lines, so the run measures the rest of the line and the report names what
+    // it was made without (`measure::refused_profile_flags`).
+    let refused = measure::refused_profile_flags(
+        &posed,
+        &detected.driver_path,
+        detected.cxx_driver_path.as_deref(),
+        &workdir,
+    );
+    for flag in &refused {
+        error::note(&format!(
+            "{} refused {}; measuring without it",
+            flag.tool, flag.flag
+        ));
+    }
+    let posed = posed.without(&refused);
     // The two link lines a linker selection in the profile reaches the artifacts through;
     // `Detected::link_with` says why this is a second step and why there are two.
     let (c_link, cxx_link) = link_lines(&posed);
@@ -2229,9 +2249,13 @@ fn measure(args: &MeasureArgs, ending: &mut Ending) -> Result<Closed> {
     // Each profile flag the toolchain rejected, once per tool and flag, counted over the
     // final verdicts and put first: forty cells naming one refused flag read as forty
     // problems where there is one, and a reader of `diagnostics` meets it before them.
+    // After them, each flag the drivers refused before any probe and the run was made
+    // without.
     diagnostics.splice(
         0..0,
-        report::profile_flag_rejections(&observations, &profile),
+        report::profile_flag_rejections(&observations, &profile)
+            .into_iter()
+            .chain(report::removed_flag_diagnostics(&profile)),
     );
 
     let report = Report {
@@ -4570,6 +4594,40 @@ mod tests {
         let same = settle_profile(&args, posed.clone(), "x86_64", "x86_64", &[])
             .expect("an unchanged target keeps the posed profile");
         assert_eq!(link_lines(&same), link_lines(&posed));
+    }
+
+    #[test]
+    fn a_profile_resolved_again_is_made_without_the_flags_the_driver_refused() {
+        // An explicit profile resolves alike under every architecture, so the two
+        // re-resolutions pass exactly where they take the refused flag out as the posed
+        // profile had it out.
+        let args = MeasureArgs::try_parse_from([
+            "chard",
+            "--profile",
+            "explicit",
+            "--flags",
+            "-O2 -fnew",
+            "--ldflags",
+            "-Wl,-z,now",
+        ])
+        .expect("the CLI accepts an explicit profile");
+        let refused = [report::RejectedFlag {
+            list: report::RejectedFlag::CFLAGS,
+            flag: "-fnew".to_owned(),
+            tool: "cc".to_owned(),
+            line: "cc: error: unrecognized command-line option '-fnew'".to_owned(),
+        }];
+        let posed = resolve_profile(&args, "x86_64", &[])
+            .expect("explicit resolves")
+            .without(&refused);
+        let settled = settle_profile(&args, posed.clone(), "x86_64", "aarch64", &[])
+            .expect("the same lists under the selected target");
+        assert_eq!(link_lines(&settled), link_lines(&posed));
+        assert_eq!(settled.rejected_flags, refused);
+        let kept = refuse_on_witnessed_arch(&args, posed.clone(), "x86_64", &["aarch64"], &[])
+            .expect("the same lists under the witnessed architecture");
+        assert_eq!(kept.rejected_flags, refused);
+        assert_eq!(kept.cflags, ["-O2"]);
     }
 
     #[test]

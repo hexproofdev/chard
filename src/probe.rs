@@ -2419,7 +2419,7 @@ pub const CORPUS: &[Probe] = &[
             observes: Observes::Protection,
             references: &[GUIDE],
             gate: PORTABLE,
-            notes: "The `openssf-tldr` profile passes the flag.",
+            notes: "The `openssf-tldr` profile lists the flag.",
         }],
     },
     Probe {

@@ -912,7 +912,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "bare | bare-optimized | openssf-tldr | explicit:<digest>, a column join key: `explicit:` carries the first twelve hex digits of flags_sha256, so two flag lists are two columns, and a run given --env pairs adds `+env:` and twelve hex digits of a SHA-256 over the pairs, sorted by name, each NAME=VALUE, NUL-separated. `bare-optimized` is the compiler's defaults plus -O2 alone, which fortify needs to exist, and a distribution's own build flags are measured through `explicit`.",
+          "description": "bare | bare-optimized | openssf-tldr | explicit:<digest>, a column join key: `explicit:` carries the first twelve hex digits of a SHA-256 over the three lists as they were given, which is flags_sha256 where `rejected_flags` is absent, so two flag lists are two columns, and a run given --env pairs adds `+env:` and twelve hex digits of a SHA-256 over the pairs, sorted by name, each NAME=VALUE, NUL-separated. `bare-optimized` is the compiler's defaults plus -O2 alone, which fortify needs to exist, and a distribution's own build flags are measured through `explicit`.",
           "pattern": "^(bare|bare-optimized|openssf-tldr|explicit:[A-Za-z0-9._-]+)(\\+env:[0-9a-f]{12})?$"
         },
         "flags_sha256": {
@@ -935,7 +935,7 @@
           "pattern": "^[0-9-]+$",
           "minLength": 10,
           "maxLength": 10,
-          "description": "On the openssf-tldr profile only, and always there: the OpenSSF guide's revision, by the date in its by-line (YYYY-MM-DD), whose rows the profile's flags are built from, since the id stays the same when the rows change. It names the rows, not the flags, which also depend on the architecture, so profile.cflags stays the record of what was passed."
+          "description": "On the openssf-tldr profile only, and always there: the OpenSSF guide's revision, by the date in its by-line (YYYY-MM-DD), whose rows the profile's flags are built from, since the id stays the same when the rows change. It names the rows, not the flags, which also depend on the architecture and on what the driver takes (`rejected_flags`), so profile.cflags stays the record of what was passed."
         },
         "cflags": {
           "type": "array",
@@ -958,6 +958,43 @@
         "toolchain_note": {
           "type": "string",
           "description": "How the query was made, and what was assumed if no selector was used."
+        },
+        "rejected_flags": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Present where a driver of the run refused a flag the profile was given: before any probe, the C driver is handed `cflags` then `ldflags` over a program of one line, and each word a tool refuses on its own stderr is taken out and the line tried again until it builds; the C++ driver is asked the same of `cxxflags` where the profile has that list. The three lists omit these flags and no measured build was handed them, so the run measures the rest of the line; a check whose controls force such a flag still hands it to its control arm and reads what its own triple gives (`unsupported` under `flag-unknown-to-driver` where the driver refuses the control too). Nothing is taken out, and the builds fail as `build_rejection` says, where a refused word selects the target, the runtime, the headers or the linker; where the refusal does not single out a whole word (half of a pair the driver reads together, one item of a `-Wl,` list of several, a bare `-z` named fewer times than the line hands it on); where every word of `cxxflags` is refused, since an empty list means `cflags`; or where the line still does not build without the refused words. Each entry has a `profile-flag-removed` warning in `diagnostics`.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "list",
+              "flag",
+              "tool",
+              "line"
+            ],
+            "properties": {
+              "list": {
+                "enum": [
+                  "cflags",
+                  "cxxflags",
+                  "ldflags"
+                ],
+                "description": "The list the flag was given in."
+              },
+              "flag": {
+                "type": "string",
+                "description": "The flag as the profile gave it: `-Wl,--no-such-option` where the linker named `--no-such-option`."
+              },
+              "tool": {
+                "type": "string",
+                "description": "The program the refusal line names (`gcc`, `clang`, `cc1`, a linker's path), or `the toolchain` where the line opens with none."
+              },
+              "line": {
+                "type": "string",
+                "description": "The line the flag was refused on, relative to the work directory."
+              }
+            }
+          }
         },
         "compiler_environment": {
           "type": "object",
@@ -1867,7 +1904,7 @@
       }
     },
     "diagnostics": {
-      "description": "Harness-level problems not attributable to a single probe. One with the context `profile-flag-rejected` carries `rejection`, one per program and profile flag it refused (a flag gcc and g++ both refuse is two), and those come first, the most `cells_withheld` first, then by tool and flag.",
+      "description": "Harness-level problems not attributable to a single probe. One with the context `profile-flag-rejected` carries `rejection`, one per program and profile flag it refused (a flag gcc and g++ both refuse is two), and those come first, the most `cells_withheld` first, then by tool and flag. One with the context `profile-flag-removed` names one entry of `profile.rejected_flags`, a flag the run was made without, and those come next, in that list's order.",
       "type": "array",
       "items": {
         "type": "object",
@@ -4432,7 +4469,7 @@
             },
             "meaning": {
               "type": "string",
-              "description": "What a column under the profile measures against what a distribution's package build injects: one sentence per `profile.flags_source`, with a clause where `toolchain.config_files` names a file (the `driver-config-file` sentence names it already) and one where `profile.id` carries the `+env:` suffix of `--env` pairs."
+              "description": "What a column under the profile measures against what a distribution's package build injects: one sentence per `profile.flags_source`, with a clause where `toolchain.config_files` names a file (the `driver-config-file` sentence names it already), one where `profile.id` carries the `+env:` suffix of `--env` pairs, and one where `profile.rejected_flags` is present."
             }
           }
         },

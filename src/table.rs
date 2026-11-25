@@ -518,9 +518,10 @@ struct Table {
     /// The width prose under the grid wraps at; `0` does not wrap. The grid itself is not
     /// wrapped: a row broken across lines stops being a row.
     width: usize,
-    /// Each column's `profile-flag-rejected` diagnostics, in the report's order: a flag
-    /// the toolchain refused withholds every cell it reached, so it is printed before the
-    /// grid, where a reader meets it before the `err` cells it explains.
+    /// Each column's `profile-flag-rejected` and `profile-flag-removed` diagnostics, in the
+    /// report's order: a flag the toolchain refused withholds every cell it reached, or was
+    /// taken out of the line the column measures, so it is printed before the grid, where a
+    /// reader meets it before the cells it explains.
     rejections: Vec<(Column, String)>,
 }
 
@@ -564,8 +565,8 @@ struct Withheld {
 /// not read as something chard failed to measure.
 const SECTIONS: [(bool, &str); 2] = [(true, "Limitations, and why"), (false, "Withheld, and why")];
 
-/// Each report's `profile-flag-rejected` messages, under its column, in file and then
-/// diagnostic order.
+/// Each report's `profile-flag-rejected` and `profile-flag-removed` messages, under its
+/// column, in file and then diagnostic order.
 fn rejections(reports: &[(String, Value)]) -> Vec<(Column, String)> {
     let mut out = Vec::new();
     for (_, report) in reports {
@@ -573,9 +574,10 @@ fn rejections(reports: &[(String, Value)]) -> Vec<(Column, String)> {
             continue;
         };
         for d in diagnostics {
-            if d.get("context").and_then(Value::as_str)
-                == Some(crate::report::PROFILE_FLAG_REJECTED)
-            {
+            if d.get("context").and_then(Value::as_str).is_some_and(|c| {
+                c == crate::report::PROFILE_FLAG_REJECTED
+                    || c == crate::report::PROFILE_FLAG_REMOVED
+            }) {
                 out.push((column_of(report), text(d, &["message"])));
             }
         }
@@ -2501,10 +2503,12 @@ mod tests {
         rejecting["diagnostics"] = json!([
             {"severity": "warning", "message": "unrelated", "context": "toolchain.target"},
             {"severity": "warning", "message": message, "context": "profile-flag-rejected"},
+            {"severity": "warning", "message": "cc refused -fremoved, and the measured builds were made without it", "context": "profile-flag-removed"},
         ]);
         let clean = report("debian", "bare", &[("-fPIE", "on", Some("2"))]);
         let scrubbed =
             "a flag the operator supplied is rejected: cc1 refused -fno-such-flag?[31m in 1";
+        let removed = "cc refused -fremoved, and the measured builds were made without it";
 
         let one = collect(&[("r.json".to_owned(), rejecting.clone())]).expect("collects");
         let two = collect(&[
@@ -2530,6 +2534,14 @@ mod tests {
             assert!(
                 at < grid_at,
                 "{name}: the rejection is printed first:\n{rendered}"
+            );
+            let removed_at = flat
+                .find(removed)
+                .unwrap_or_else(|| panic!("{name}: {rendered}"));
+            assert!(
+                at < removed_at && removed_at < grid_at,
+                "{name}: a flag the run was made without is printed after it, before the \
+                 grid:\n{rendered}"
             );
         }
         let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");

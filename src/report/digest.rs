@@ -136,6 +136,13 @@ const USER_MEANING_RETIRED: &str = "the flags given to `measure` (`profile.cflag
      out): what a package build that injects exactly these lists gets, and not what a build \
      that also injects anything else gets";
 
+/// What [`meaning`]'s sentence gains where the profile carries `rejected_flags`: the lists the
+/// sentence names are then the flags the profile was given less the ones a driver refused
+/// ([`super::Profile::without`]).
+pub const REJECTED_FLAGS_CLAUSE: &str = "; a driver of the run refused the flags \
+     `profile.rejected_flags` lists, so the profile's lists omit them and no measured build \
+     was handed them";
+
 /// What a column under a profile of `flags_source` measures, against what a distribution's
 /// package build injects. `config_file` is whether the driver announced a configuration file
 /// (`toolchain.config_files`), and `env_pairs` whether the run handed every toolchain run
@@ -235,6 +242,9 @@ struct ProfileSource {
     cxxflags: Vec<String>,
     #[serde(default)]
     ldflags: Vec<String>,
+    /// Read for whether it holds any entry, which [`REJECTED_FLAGS_CLAUSE`] turns on.
+    #[serde(default)]
+    rejected_flags: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -387,11 +397,14 @@ pub fn derive(report: &serde_json::Value, status: &str) -> Result<Digest, String
             gating: obs.gating.map(|g| g.rule),
         })
         .collect();
-    let profile_meaning = meaning(
+    let mut profile_meaning = meaning(
         &profile.flags_source,
         !toolchain.config_files.is_empty(),
         profile.id.contains("+env:"),
     )?;
+    if !profile.rejected_flags.is_empty() {
+        profile_meaning.push_str(REJECTED_FLAGS_CLAUSE);
+    }
     Ok(Digest {
         chard_schema,
         consistency: status.to_owned(),

@@ -25,6 +25,23 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    profile that defines or undefines `__clang__` gets a measured reading of the check, where
    0.2.0 read `build-failed` under gcc for `-D__clang__` and otherwise withheld it under
    `macro-supplied-by-profile`.
+2. Where a compiler or linker refuses a flag of the profile, expect readings where 0.2.0 read
+   `build-failed` in each cell whose measured build carried the flag: the measured builds are
+   made without it, and a check whose control forces it reads `unsupported` under
+   `flag-unknown-to-driver` where the driver refuses the control too.
+   `linker-default-noexecstack`, which read `indeterminate` there with `gating.rule`
+   `clean-link-unmatched-by-measured`, reads what it reads in the `bare` profile. Read
+   `profile.rejected_flags` for the flags left out, and `profile.cflags`, `cxxflags` and
+   `ldflags` for what the measured builds were handed. `digest.profile.meaning` then says the
+   lists omit the refused flags, and chard 0.2.0's `digest`, `table` and `matrix` refuse such a
+   report. The diagnostic's `context` is `profile-flag-removed`. DESIGN.md lists the refused
+   flags that are kept, where the cells read `build-failed` as before.
+3. Where a script runs `measure --fail-on-missing` on such a toolchain, a `build-failed` cell
+   that failed the gate under 0.2.0 no longer does where it now reads `on`, `off`, `partial` or
+   `unsupported`. One that now reads `probe-invalid` or `indeterminate` still does.
+4. Do not derive an `explicit:` id from `flags_sha256`: the id digests the lists as given, and
+   `flags_sha256` the lists as passed, which differ where `rejected_flags` is present. Two
+   `openssf-tldr` reports can carry different lists; `flags_sha256` tells them apart.
 
 ## 0.2.0
 

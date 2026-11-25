@@ -3772,6 +3772,10 @@ fn probe_build_class(words: &[&str], workdir: &str) -> Option<&'static str> {
             "flagless interrogation"
         } else if output.contains("/macros-intrinsic-profile") {
             "profile interrogation"
+        } else if named("/chard-profile-line") {
+            // The profile's whole line over a program of one line, before any probe
+            // (`measure::refused_profile_flags`).
+            "profile line"
         } else if output.contains("/lib")
             && Path::new(output)
                 .extension()
@@ -4083,6 +4087,7 @@ fn every_probe_build_carries_the_headers_the_profile_selects() {
             | "negative arm"
             | "regime arm"
             | "measured build"
+            | "profile line"
             | "profile interrogation" => Some(true),
             other => panic!("no rule for a build class called {other}"),
         },
@@ -4152,6 +4157,7 @@ fn a_two_token_value_reaches_every_build_once_as_the_measured_pair() {
             | "negative arm"
             | "regime arm"
             | "measured build"
+            | "profile line"
             | "profile interrogation" => Some(true),
             other => panic!("no rule for a build class called {other}"),
         },
@@ -4292,7 +4298,9 @@ fn a_value_taking_options_value_reaches_no_build_as_a_selection() {
             "chain library" => None,
             // The regime arm is the measured line with one flag reverted, so it carries the
             // profile's own words as the measured build does.
-            "measured build" | "profile interrogation" | "regime arm" => Some(true),
+            "measured build" | "profile line" | "profile interrogation" | "regime arm" => {
+                Some(true)
+            }
             "clean build" | "positive arm" | "negative arm" => Some(false),
             other => panic!("no rule for a build class called {other}"),
         },
@@ -6183,21 +6191,22 @@ fn a_regime_arm_the_driver_rejects_is_published_unevaluable() {
 }
 
 #[test]
-fn a_profile_flag_gcc_refuses_is_build_failed_on_the_diagnostic_channel() {
-    if !can_run("that a profile flag gcc refuses fails the diagnostic cells too") {
+fn a_profile_flag_gcc_refuses_is_removed_and_half_of_a_pair_fails_every_cell() {
+    if !can_run("that a profile flag gcc refuses is removed, and half of a pair fails the cells") {
         return;
     }
     // A name with no `gcc`, `clang` or `cc` component, so no C++ driver is found beside it
     // and the run stays about the C driver (see `fake_driver`).
-    profile_refusal_is_build_failed("fakegnu", "unrecognized command-line option 'FLAG'");
+    profile_refusal("fakegnu", "unrecognized command-line option 'FLAG'");
 }
 
 #[test]
-fn a_profile_flag_clang_refuses_is_build_failed_on_the_diagnostic_channel() {
-    if !can_run("that a profile flag clang refuses fails the diagnostic cells too") {
+fn a_profile_flag_clang_refuses_is_removed_and_half_of_a_pair_fails_every_cell() {
+    if !can_run("that a profile flag clang refuses is removed, and half of a pair fails the cells")
+    {
         return;
     }
-    profile_refusal_is_build_failed("fakellvm", "unknown argument: 'FLAG'");
+    profile_refusal("fakellvm", "unknown argument: 'FLAG'");
 }
 
 #[test]
@@ -6274,7 +6283,7 @@ exec "$REAL" "$@""#
 
 /// The body of the two refusal tests: `name` is the wrapper's name and `spelling` the
 /// family's refusal line with `FLAG` left to fill.
-fn profile_refusal_is_build_failed(name: &str, spelling: &str) {
+fn profile_refusal(name: &str, spelling: &str) {
     let work = common::Work::new("fakedriver", &format!("profile-refused-{name}"));
     let probes = [
         "warn-all",
@@ -6315,13 +6324,21 @@ exec "$REAL" "$@""#
         measure_explicit_published(&work, &driver, &format!("{name}-{tag}"), flags, &probes)
     };
 
-    // The profile the driver refuses: every cell of every probe, whatever its channel.
-    let refused = measure("refused", "-O2 -fchard-no-such-flag");
+    // The refused flag as half of a pair the driver reads together: the line is left as
+    // given, and every cell of every probe fails, whatever its channel.
+    let refused = measure("refused", "-O2 -Xclang -fchard-no-such-flag");
+    assert!(refused["profile"]["rejected_flags"].is_null(), "{name}");
     assert_every_cell_refused(name, &refused, &diag_checks, &refusal);
 
     // The profile the driver accepts: the control flag's refusal is the toolchain's
     // own fact, and the sibling cells measure.
     let accepted = measure("accepted", "-O2");
+
+    // The refused flag as a word of its own: the run is made without it, the report names
+    // it, and every cell reads what the line without it reads.
+    let removed = measure("removed", "-O2 -fchard-no-such-flag");
+    assert_removed_reads_as_the_line_without(name, &refusal, &removed, &accepted);
+
     let downgrade = observation(&accepted, "hardened-downgrade-warned");
     assert_eq!(
         downgrade["verdict"].as_str(),
@@ -6346,6 +6363,79 @@ exec "$REAL" "$@""#
         );
         assert!(o["build_rejection"].is_null(), "{name}: {check}: {o}");
     }
+}
+
+/// `removed`, measured under `-O2 -fchard-no-such-flag` through the wrapper `name`, which
+/// refuses the second word on `refusal`, names the flag it was made without, and every cell
+/// of it reads what `accepted`, measured under `-O2` alone, reads.
+fn assert_removed_reads_as_the_line_without(
+    name: &str,
+    refusal: &str,
+    removed: &Value,
+    accepted: &Value,
+) {
+    assert_eq!(
+        removed["profile"]["cflags"],
+        serde_json::json!(["-O2"]),
+        "{name}: the list is what the builds were handed"
+    );
+    let rejected = removed["profile"]["rejected_flags"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: the profile names what it was made without"));
+    assert_eq!(rejected.len(), 1, "{name}: {rejected:?}");
+    assert_eq!(rejected[0]["list"], "cflags", "{name}");
+    assert_eq!(rejected[0]["flag"], "-fchard-no-such-flag", "{name}");
+    assert_eq!(rejected[0]["tool"], name, "{name}");
+    assert_eq!(
+        rejected[0]["line"].as_str(),
+        Some(format!("{name}: error: {refusal}").as_str()),
+        "{name}: the refusal, not the first line of stderr"
+    );
+    assert_ne!(
+        removed["profile"]["id"], accepted["profile"]["id"],
+        "{name}: the id is the one the lists as given have"
+    );
+    assert_eq!(
+        readings(removed),
+        readings(accepted),
+        "{name}: the rest of the line is measured as the line without the flag"
+    );
+    for o in removed["observations"].as_array().expect("observations") {
+        assert!(o["build_rejection"].is_null(), "{name}: {o}");
+        let argv = o["build"]["argv"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !argv.iter().any(|a| a == "-fchard-no-such-flag"),
+            "{name}: a build was handed the refused flag: {o}"
+        );
+    }
+    let named: Vec<&Value> = removed["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["context"] == "profile-flag-removed")
+        .collect();
+    assert_eq!(named.len(), 1, "{name}: {}", removed["diagnostics"]);
+    let message = named[0]["message"].as_str().unwrap_or("");
+    assert!(
+        message.starts_with(&format!(
+            "a flag the operator supplied is rejected: {name} refused -fchard-no-such-flag, "
+        )) && message.ends_with(refusal),
+        "{name}: {message}"
+    );
+    assert!(
+        removed["digest"]["profile"]["meaning"]
+            .as_str()
+            .is_some_and(|m| m.contains("`profile.rejected_flags`")),
+        "{name}: the column's meaning says the lists omit a flag: {}",
+        removed["digest"]["profile"]
+    );
+    assert!(
+        accepted["digest"]["profile"]["meaning"]
+            .as_str()
+            .is_some_and(|m| !m.contains("rejected_flags")),
+        "{name}: {}",
+        accepted["digest"]["profile"]
+    );
 }
 
 /// Every observation of `report` is `build-failed` naming `-fchard-no-such-flag` as the
@@ -9399,9 +9489,68 @@ const REJECTION_PROBES: [&str; 6] = [
     "toolchain-macros",
 ];
 
+/// The report's `profile.rejected_flags`, each held to the run it describes: one
+/// `profile-flag-removed` warning per entry, in its order, after the `profile-flag-rejected`
+/// ones and ahead of every other; the entry's flag in no list of the profile and in no
+/// published build's argv; and no cell `build-failed` over a profile flag.
+fn removed(report: &Value) -> Vec<Value> {
+    let entries = report["profile"]["rejected_flags"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let diagnostics = report["diagnostics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let leading = rejections(report).len();
+    let named: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|d| d["context"] == "profile-flag-removed")
+        .collect();
+    assert_eq!(named.len(), entries.len(), "{diagnostics:#?}");
+    for (at, (d, entry)) in named.iter().zip(&entries).enumerate() {
+        assert_eq!(
+            diagnostics.get(leading + at),
+            Some(*d),
+            "the removed flags follow the rejections: {diagnostics:#?}"
+        );
+        assert_eq!(d["severity"], "warning");
+        assert!(d["rejection"].is_null(), "{d}");
+        let (tool, flag, list, line) = (
+            entry["tool"].as_str().expect("a tool"),
+            entry["flag"].as_str().expect("a flag"),
+            entry["list"].as_str().expect("a list"),
+            entry["line"].as_str().expect("a line"),
+        );
+        let message = d["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains(&format!(
+                ": {tool} refused {flag}, so `profile.{list}` omits it"
+            )) && message.ends_with(line),
+            "the message names the tool, the flag, the list and the line: {message}"
+        );
+        assert!(
+            !report["profile"][list]
+                .as_array()
+                .is_some_and(|words| words.iter().any(|w| w == flag)),
+            "{list} still carries {flag}: {}",
+            report["profile"]
+        );
+        for o in report["observations"].as_array().expect("observations") {
+            let argv = o["build"]["argv"].as_array().cloned().unwrap_or_default();
+            assert!(
+                !argv.iter().any(|a| a == flag),
+                "a build was handed {flag}: {o}"
+            );
+            assert!(o["build_rejection"].is_null(), "{o}");
+        }
+    }
+    entries
+}
+
 #[test]
-fn an_explicit_compile_flag_the_driver_rejects_is_named_once_with_its_count() {
-    if !can_run("that a compile flag the driver rejects is named once") {
+fn an_explicit_compile_flag_the_driver_rejects_is_removed_and_named_once() {
+    if !can_run("that a compile flag the driver rejects is removed and named once") {
         return;
     }
     let work = common::Work::new("fakedriver", "rejected-cflag");
@@ -9409,26 +9558,21 @@ fn an_explicit_compile_flag_the_driver_rejects_is_named_once_with_its_count() {
     args.extend(REJECTION_PROBES);
     let (status, report) = measure_with_status(Path::new(&real_cc()), work.dir(), &args);
     assert_eq!(status, Some(0), "a published report exits 0");
-    let found = rejections(&report);
+    let found = removed(&report);
     assert_eq!(found.len(), 1, "{found:#?}");
-    let r = &found[0]["rejection"];
-    assert_eq!(r["flag"], "-fno-such-flag");
-    assert_eq!(r["supplied_by"], "operator");
-    assert_eq!(found[0]["severity"], "warning");
-    let message = found[0]["message"].as_str().unwrap_or("");
+    assert_eq!(found[0]["flag"], "-fno-such-flag");
+    assert_eq!(found[0]["list"], "cflags");
+    assert_eq!(report["profile"]["cflags"], serde_json::json!(["-O2"]));
+    let message = report["diagnostics"][0]["message"].as_str().unwrap_or("");
     assert!(
         message.starts_with("a flag the operator supplied is rejected: "),
         "{message}"
     );
-    assert!(
-        message.ends_with(r["line"].as_str().expect("a line")),
-        "the line as read: {message}"
-    );
 }
 
 #[test]
-fn two_flags_the_driver_rejects_in_one_build_are_both_named() {
-    if !can_run("that two flags rejected in one build are both named") {
+fn two_flags_the_driver_rejects_in_one_build_are_both_removed() {
+    if !can_run("that two flags rejected in one build are both removed") {
         return;
     }
     let work = common::Work::new("fakedriver", "rejected-two-in-one");
@@ -9441,22 +9585,16 @@ fn two_flags_the_driver_rejects_in_one_build_are_both_named() {
     args.extend(REJECTION_PROBES);
     let (status, report) = measure_with_status(Path::new(&real_cc()), work.dir(), &args);
     assert_eq!(status, Some(0), "a published report exits 0");
-    let found = rejections(&report);
-    let mut flags: Vec<&str> = found
-        .iter()
-        .filter_map(|d| d["rejection"]["flag"].as_str())
-        .collect();
+    let found = removed(&report);
+    let mut flags: Vec<&str> = found.iter().filter_map(|r| r["flag"].as_str()).collect();
     flags.sort_unstable();
     assert_eq!(flags, ["-fno-aaa-flag", "-fno-bbb-flag"], "{found:#?}");
-    assert_eq!(
-        found[0]["rejection"]["cells_withheld"], found[1]["rejection"]["cells_withheld"],
-        "both flags are refused in every build that carries them: {found:#?}"
-    );
+    assert_eq!(report["profile"]["cflags"], serde_json::json!(["-O2"]));
 }
 
 #[test]
-fn an_explicit_link_flag_the_linker_rejects_is_named_once_with_its_count() {
-    if !can_run("that a link flag the linker rejects is named once") {
+fn an_explicit_link_flag_the_linker_rejects_is_removed_under_the_profiles_spelling() {
+    if !can_run("that a link flag the linker rejects is removed") {
         return;
     }
     let work = common::Work::new("fakedriver", "rejected-ldflag");
@@ -9471,11 +9609,188 @@ fn an_explicit_link_flag_the_linker_rejects_is_named_once_with_its_count() {
     args.extend(REJECTION_PROBES);
     let (status, report) = measure_with_status(Path::new(&real_cc()), work.dir(), &args);
     assert_eq!(status, Some(0), "a published report exits 0");
-    let found = rejections(&report);
+    let found = removed(&report);
     assert_eq!(found.len(), 1, "{found:#?}");
-    let r = &found[0]["rejection"];
-    assert_eq!(r["flag"], "--no-such-option", "the linker's spelling: {r}");
-    assert_eq!(r["supplied_by"], "operator");
+    assert_eq!(
+        found[0]["flag"], "-Wl,--no-such-option",
+        "the profile's spelling, where the linker named its own: {found:#?}"
+    );
+    assert_eq!(found[0]["list"], "ldflags");
+    assert!(
+        found[0]["line"]
+            .as_str()
+            .is_some_and(|l| l.contains("--no-such-option")),
+        "{found:#?}"
+    );
+    assert!(
+        report["profile"]["ldflags"].is_null(),
+        "{}",
+        report["profile"]
+    );
+}
+
+#[test]
+fn one_refused_item_of_a_linker_list_leaves_the_line_as_given() {
+    if !can_run("that one refused item of a -Wl, list takes no accepted item out with it") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "rejected-ld-list");
+    // The linker names `--no-such-option` alone, and the word also hands it `-z relro` and
+    // `-z now`, which it takes.
+    let mut args = vec![
+        "--profile",
+        "explicit",
+        "--flags",
+        "-O2",
+        "--ldflags",
+        "-Wl,--no-such-option,-z,relro,-z,now",
+    ];
+    args.extend(REJECTION_PROBES);
+    let (status, report) = measure_with_status(Path::new(&real_cc()), work.dir(), &args);
+    assert_eq!(status, Some(0), "a published report exits 0");
+    assert!(removed(&report).is_empty(), "{}", report["profile"]);
+    assert_eq!(
+        report["profile"]["ldflags"],
+        serde_json::json!(["-Wl,--no-such-option,-z,relro,-z,now"]),
+        "the list is as given"
+    );
+    let relro = observation(&report, "relro");
+    assert_eq!(
+        relro["verdict"], "build-failed",
+        "no reading of a line without `-z relro -z now`: {relro}"
+    );
+    assert!(
+        relro["build_rejection"]
+            .as_str()
+            .is_some_and(|r| r.contains("--no-such-option")),
+        "{relro}"
+    );
+    assert_eq!(rejections(&report).len(), 1, "{}", report["diagnostics"]);
+}
+
+/// A C driver and a C++ driver beside it in `work`, the first passing everything on and
+/// the second refusing `-fchard-cxx-only` in g++'s words; `None`, announced, on a host
+/// with no `c++`.
+fn drivers_with_a_refusing_cxx(work: &Path) -> Option<PathBuf> {
+    let Some(cxx) = real_cxx() else {
+        common::capability_gap(
+            "cxxflags refusal",
+            "no c++ on PATH beside cc, so no C++ line can be refused here",
+        );
+        return None;
+    };
+    let driver = fake_driver_named(work, "fake-cc", &real_cc(), r#"exec "$REAL" "$@""#);
+    fake_driver_named(
+        work,
+        "fake-c++",
+        &cxx,
+        r#"for a in "$@"; do
+  if [ "$a" = -fchard-cxx-only ]; then
+    echo "fake-c++: error: unrecognized command-line option '$a'" >&2
+    exit 1
+  fi
+done
+exec "$REAL" "$@""#,
+    );
+    Some(driver)
+}
+
+#[test]
+fn a_cxxflags_word_the_cxx_driver_refuses_is_removed_from_that_list_alone() {
+    if !can_run("that the C++ driver is asked its own list") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "rejected-cxxflag");
+    let Some(driver) = drivers_with_a_refusing_cxx(work.dir()) else {
+        return;
+    };
+    let (status, report) = measure_with_status(
+        &driver,
+        work.dir(),
+        &[
+            "--profile",
+            "explicit",
+            "--flags",
+            "-O2 -fPIE",
+            "--cxxflags",
+            "-O2 -fchard-cxx-only",
+            "--probe",
+            "no-plt",
+            "--probe",
+            "cxx-stdlib-assertions",
+        ],
+    );
+    assert_eq!(status, Some(0), "a published report exits 0");
+    let found = removed(&report);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["list"], "cxxflags");
+    assert_eq!(found[0]["flag"], "-fchard-cxx-only");
+    assert_eq!(found[0]["tool"], "fake-c++");
+    assert_eq!(report["profile"]["cxxflags"], serde_json::json!(["-O2"]));
+    assert_eq!(
+        report["profile"]["cflags"],
+        serde_json::json!(["-O2", "-fPIE"]),
+        "the C list is as given"
+    );
+    let cxx = observation(&report, "cxx-hardening-requested");
+    assert_ne!(cxx["verdict"], "build-failed", "{cxx}");
+    let argv = cxx["build"]["argv"].as_array().cloned().unwrap_or_default();
+    assert!(
+        argv.iter().any(|a| a == "-O2") && !argv.iter().any(|a| a == "-fPIE"),
+        "the C++ probe is built under its own list: {argv:?}"
+    );
+}
+
+#[test]
+fn a_cxxflags_list_refused_whole_is_left_as_given() {
+    if !can_run("that a C++ list refused whole does not fall back to the C list") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "rejected-cxxflags-whole");
+    let Some(driver) = drivers_with_a_refusing_cxx(work.dir()) else {
+        return;
+    };
+    let (status, report) = measure_with_status(
+        &driver,
+        work.dir(),
+        &[
+            "--profile",
+            "explicit",
+            "--flags",
+            "-O2 -fPIE",
+            "--cxxflags",
+            "-fchard-cxx-only",
+            "--probe",
+            "no-plt",
+            "--probe",
+            "cxx-stdlib-assertions",
+        ],
+    );
+    assert_eq!(status, Some(0), "a published report exits 0");
+    // An empty `cxxflags` means the C list, so the one word stays and its builds fail.
+    assert!(removed(&report).is_empty(), "{}", report["profile"]);
+    assert_eq!(
+        report["profile"]["cxxflags"],
+        serde_json::json!(["-fchard-cxx-only"])
+    );
+    for check in [
+        "cxx-hardening-requested",
+        "cxx-stdlib-assertions",
+        "cxx-assertions-symbol",
+    ] {
+        let o = observation(&report, check);
+        assert_eq!(o["verdict"], "build-failed", "{check}: {o}");
+        let argv = o["build"]["argv"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !argv.iter().any(|a| a == "-fPIE"),
+            "{check}: the C++ probe was built under the C list: {argv:?}"
+        );
+    }
+    assert_ne!(
+        observation(&report, "plt-bypassed")["verdict"],
+        "build-failed",
+        "the C probes are measured"
+    );
 }
 
 /// A fake driver refusing the given `openssf-tldr` flags, one line each, as gcc 9 does.
@@ -9499,61 +9814,172 @@ fn refusing_driver(work: &Path, flags: &[&str]) -> PathBuf {
     )
 }
 
+/// The `openssf-tldr` line for the target `report` names, as the profile composes it.
+fn openssf_tldr_line(report: &Value) -> Vec<String> {
+    let arch = report["toolchain"]["target"]["arch"]
+        .as_str()
+        .expect("the report names the architecture the gate read");
+    chard::report::openssf_tldr_cflags(arch)
+}
+
+/// Each observation of `report` as its check, verdict, level and gating rule.
+fn readings(report: &Value) -> Vec<(String, String, String, String)> {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    report["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .map(|o| {
+            (
+                text(&o["check"]),
+                text(&o["verdict"]),
+                text(&o["level"]),
+                text(&o["gating"]["rule"]),
+            )
+        })
+        .collect()
+}
+
+/// A fake driver refusing every `-fstrict-flex-arrays=` word, as each gcc older than 13
+/// does: the profile's `=3`, and the `=3` and `=0` the check's two controls force.
+fn gcc_older_than_13(work: &Path) -> PathBuf {
+    fake_driver(
+        work,
+        r#"refused=0
+for a in "$@"; do
+  case "$a" in
+    -fstrict-flex-arrays=*)
+      echo "fakecc: error: unrecognized command-line option '$a'" >&2; refused=1 ;;
+  esac
+done
+[ $refused = 1 ] && exit 1
+exec "$REAL" "$@""#,
+    )
+}
+
 #[test]
-fn a_built_in_profile_flag_the_driver_lacks_reads_the_profile_and_is_not_refused() {
-    if !can_run("that a built-in profile's rejected flag is named and not refused") {
+fn openssf_tldr_under_a_gcc_older_than_13_reads_every_flag_the_compiler_knows() {
+    if !can_run("that openssf-tldr is measured under a compiler older than one of its flags") {
         return;
     }
-    let work = common::Work::new("fakedriver", "rejected-builtin");
-    let driver = refusing_driver(work.dir(), &["-fstrict-flex-arrays=3"]);
+    let work = common::Work::new("fakedriver", "tldr-older-gcc");
+    let driver = gcc_older_than_13(work.dir());
+    let probes = [
+        "toolchain-macros",
+        "link-defaults",
+        "pic-shared-link",
+        "stack-canary",
+        "stack-clash",
+        "fortify-known-object",
+        "strict-flex-arrays",
+        "strict-flex-arrays-enforced",
+        "format-security",
+        "implicit-fallthrough",
+    ];
+    let selection: Vec<&str> = probes.iter().flat_map(|p| ["--probe", p]).collect();
+    let measured = work.dir().join("tldr");
+    std::fs::create_dir_all(&measured).expect("a workdir");
     let mut args = vec!["--profile", "openssf-tldr"];
-    args.extend(REJECTION_PROBES);
-    let (status, report) = measure_with_status(&driver, work.dir(), &args);
+    args.extend(&selection);
+    let (status, report) = measure_with_status(&driver, &measured, &args);
     assert_eq!(status, Some(0), "a published report exits 0");
-    let found = rejections(&report);
+
+    // The report names the one flag, as the built-in profile's, and the line without it.
+    let found = removed(&report);
     assert_eq!(found.len(), 1, "{found:#?}");
-    let r = &found[0]["rejection"];
-    assert_eq!(r["tool"], "fakecc");
-    assert_eq!(r["flag"], "-fstrict-flex-arrays=3");
-    assert_eq!(r["supplied_by"], "built-in-profile");
-    let message = found[0]["message"].as_str().unwrap_or("");
+    assert_eq!(found[0]["tool"], "fakecc");
+    assert_eq!(found[0]["flag"], "-fstrict-flex-arrays=3");
+    assert_eq!(found[0]["list"], "cflags");
+    let message = report["diagnostics"][0]["message"].as_str().unwrap_or("");
     assert!(
         message.starts_with(
             "this toolchain rejects a flag the openssf-tldr profile supplies: fakecc refused \
-             -fstrict-flex-arrays=3 in "
+             -fstrict-flex-arrays=3, "
         ),
         "{message}"
+    );
+    let rest: Vec<String> = openssf_tldr_line(&report)
+        .into_iter()
+        .filter(|word| word != "-fstrict-flex-arrays=3")
+        .collect();
+    assert_eq!(report["profile"]["id"], "openssf-tldr");
+    assert_eq!(report["profile"]["cflags"], serde_json::json!(rest));
+
+    // The flag's own checks: the controls force it, the driver refuses them in its own
+    // words, and the cell reads the toolchain's fact.
+    for check in ["strict-flex-arrays", "strict-flex-arrays-enforced"] {
+        let o = observation(&report, check);
+        assert_eq!(o["verdict"], "unsupported", "{check}: {o}");
+        assert_eq!(
+            o["gating"]["rule"], "flag-unknown-to-driver",
+            "{check}: {o}"
+        );
+        assert!(
+            o["gating"]["reason"].as_str().is_some_and(|r| r.contains(
+                "fakecc: error: unrecognized command-line option '-fstrict-flex-arrays=3'"
+            )),
+            "{check}: the reason quotes the driver: {o}"
+        );
+    }
+
+    // Every other cell: what the line without the flag reads, given as the operator's.
+    let reference = work.dir().join("rest");
+    std::fs::create_dir_all(&reference).expect("a workdir");
+    let line = rest.join(" ");
+    let mut args = vec!["--profile", "explicit", "--flags", line.as_str()];
+    args.extend(&selection);
+    let (status, without) = measure_with_status(&driver, &reference, &args);
+    assert_eq!(status, Some(0), "a published report exits 0");
+    assert!(without["profile"]["rejected_flags"].is_null());
+    assert_eq!(
+        readings(&report),
+        readings(&without),
+        "the rest of the line is measured as the line without the flag"
+    );
+    let verdicts: Vec<&str> = report["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .filter_map(|o| o["verdict"].as_str())
+        .collect();
+    assert!(!verdicts.contains(&"build-failed"), "{verdicts:?}");
+    assert!(
+        verdicts
+            .iter()
+            .filter(|v| matches!(**v, "on" | "off" | "partial"))
+            .count()
+            >= 10,
+        "the flags the compiler knows read verdicts: {:?}",
+        readings(&report)
     );
 }
 
 #[test]
-fn two_built_in_profile_flags_the_driver_lacks_are_both_named() {
-    if !can_run("that two built-in profile flags a driver lacks are both named") {
+fn two_built_in_profile_flags_the_driver_lacks_are_both_removed() {
+    if !can_run("that two built-in profile flags a driver lacks are both removed") {
         return;
     }
     let work = common::Work::new("fakedriver", "rejected-builtin-two");
     let driver = refusing_driver(
         work.dir(),
-        &["-fstrict-flex-arrays=3", "-fzero-call-used-regs=used-gpr"],
+        &["-fstrict-flex-arrays=3", "-Wimplicit-fallthrough"],
     );
     let mut args = vec!["--profile", "openssf-tldr"];
     args.extend(REJECTION_PROBES);
     let (status, report) = measure_with_status(&driver, work.dir(), &args);
     assert_eq!(status, Some(0), "a published report exits 0");
-    let found = rejections(&report);
-    let mut flags: Vec<&str> = found
-        .iter()
-        .filter_map(|d| d["rejection"]["flag"].as_str())
-        .collect();
-    flags.sort_unstable();
+    let found = removed(&report);
+    let flags: Vec<&str> = found.iter().filter_map(|r| r["flag"].as_str()).collect();
     assert_eq!(
         flags,
-        ["-fstrict-flex-arrays=3", "-fzero-call-used-regs=used-gpr"],
-        "{found:#?}"
+        ["-Wimplicit-fallthrough", "-fstrict-flex-arrays=3"],
+        "in the line's order: {found:#?}"
     );
-    for d in &found {
-        assert_eq!(d["rejection"]["supplied_by"], "built-in-profile");
-    }
+    let rest: Vec<String> = openssf_tldr_line(&report)
+        .into_iter()
+        .filter(|word| !flags.contains(&word.as_str()))
+        .collect();
+    assert_eq!(report["profile"]["cflags"], serde_json::json!(rest));
 }
 
 #[test]

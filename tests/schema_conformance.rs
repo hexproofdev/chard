@@ -2141,7 +2141,11 @@ fn a_report_naming_rejected_profile_flags_conforms() {
     if !can_run("that a report naming rejected profile flags conforms") {
         return;
     }
-    let work = common::Work::new("schema", "rejected-flags");
+    let schema = schema();
+
+    // Flags that stand as words of their own: the run is made without them, and the profile
+    // names each.
+    let work = common::Work::new("schema", "removed-flags");
     let report = report_for(
         "explicit",
         &[
@@ -2152,15 +2156,71 @@ fn a_report_naming_rejected_profile_flags_conforms() {
         ],
         work.dir(),
     );
+    assert_conforms(&report, "removed flags");
+    let removed = report["profile"]["rejected_flags"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the profile names them: {}", report["profile"]));
+    assert_eq!(removed.len(), 2, "{}", report["profile"]);
+    let entry = &schema["properties"]["profile"]["properties"]["rejected_flags"]["items"];
+    let required = entry["required"]
+        .as_array()
+        .expect("an entry lists its required fields")
+        .len();
+    let lists: Vec<&Value> = entry["properties"]["list"]["enum"]
+        .as_array()
+        .expect("the lists are enumerated")
+        .iter()
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            chard::report::RejectedFlag::CFLAGS,
+            chard::report::RejectedFlag::CXXFLAGS,
+            chard::report::RejectedFlag::LDFLAGS
+        ],
+        "the schema's lists are the code's"
+    );
+    for r in removed {
+        assert_eq!(
+            r.as_object().map(serde_json::Map::len),
+            Some(required),
+            "every field is required and none is extra: {r}"
+        );
+    }
+    assert_eq!(
+        report["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["context"] == chard::report::PROFILE_FLAG_REMOVED)
+            .count(),
+        2,
+        "{}",
+        report["diagnostics"]
+    );
+
+    // The same flags as halves of pairs the driver reads together: the line is left as
+    // given, the cells fail, and the diagnostics count them.
+    let work = common::Work::new("schema", "rejected-flags");
+    let report = report_for(
+        "explicit",
+        &[
+            "--flags",
+            "-O2 -Xclang -fno-aaa-flag -Xclang -fno-bbb-flag",
+            "--probe",
+            "no-plt",
+        ],
+        work.dir(),
+    );
     assert_conforms(&report, "rejected flags");
+    assert!(report["profile"]["rejected_flags"].is_null());
     let rejections: Vec<&Value> = report["diagnostics"]
         .as_array()
         .expect("diagnostics")
         .iter()
         .filter_map(|d| d.get("rejection"))
         .collect();
-    assert_eq!(rejections.len(), 2, "{}", report["diagnostics"]);
-    let schema = schema();
+    assert!(!rejections.is_empty(), "{}", report["diagnostics"]);
     let required =
         schema["properties"]["diagnostics"]["items"]["properties"]["rejection"]["required"]
             .as_array()
@@ -3679,6 +3739,11 @@ const VOCABULARIES: &[(&str, &str)] = &[
     // Pinned by `the_rejection_provenance_vocabulary_matches_the_code`.
     (
         "/properties/diagnostics/items/properties/rejection/properties/supplied_by",
+        "pinned",
+    ),
+    // Pinned by `a_report_naming_rejected_profile_flags_conforms`.
+    (
+        "/properties/profile/properties/rejected_flags/items/properties/list",
         "pinned",
     ),
     // Pinned by `the_gate_allowance_vocabulary_matches_the_code`.

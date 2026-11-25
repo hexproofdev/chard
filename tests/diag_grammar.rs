@@ -664,6 +664,7 @@ fn profile_flag_refusal_carries_the_tool_and_flag_of_the_first_refusal() {
             cxxflags: Vec::new(),
             ldflags: ldflags.iter().map(|f| (*f).to_owned()).collect(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: chard::compile::CompilerEnvironment::of_this_run(),
         };
         let got = profile_flag_refusal(&record(drawn.stderr.clone(), 1), &profile);
@@ -730,6 +731,7 @@ fn profile_flag_refusals_reads_every_refusal_line() {
             cxxflags: Vec::new(),
             ldflags: ldflags.iter().map(|f| (*f).to_owned()).collect(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: chard::compile::CompilerEnvironment::of_this_run(),
         };
         let build = record(drawn.stderr.clone(), 1);

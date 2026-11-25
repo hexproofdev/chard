@@ -3776,9 +3776,13 @@ pub struct FlagRefusal {
 /// that refused it, in the order of the build's stderr.
 #[must_use]
 pub fn profile_flag_refusals(build: &compile::BuildRecord, profile: &Profile) -> Vec<FlagRefusal> {
-    let supplied = profile_spellings(profile);
+    refusals_among(build, &profile_spellings(profile))
+}
+
+/// [`profile_flag_refusals`] over the spellings a tool could name, whoever supplied them.
+fn refusals_among(build: &compile::BuildRecord, supplied: &BTreeSet<&str>) -> Vec<FlagRefusal> {
     let mut out: Vec<FlagRefusal> = Vec::new();
-    for (rejected, tool, line) in flag_rejections(build, &supplied, Lines::Refusals) {
+    for (rejected, tool, line) in flag_rejections(build, supplied, Lines::Refusals) {
         for flag in rejected {
             if !out.iter().any(|r| r.tool == tool && r.flag == flag) {
                 out.push(FlagRefusal {
@@ -3790,6 +3794,229 @@ pub fn profile_flag_refusals(build: &compile::BuildRecord, profile: &Profile) ->
         }
     }
     out
+}
+
+/// The program the profile's line is tried on before any probe: it asks the drivers and
+/// the linker whether they take the line's words, and nothing of what the words do.
+const PROFILE_LINE_SOURCE: &str = "int main(void) { return 0; }\n";
+
+/// The name the line's source, and its output, carry in the work directory.
+const PROFILE_LINE_STEM: &str = "chard-profile-line";
+
+/// The profile flags the run's drivers refuse, which the run measures without
+/// ([`Profile::without`]): the C driver is handed the C line, `cflags` then `ldflags`, over
+/// a program of one line, and each word a tool refuses on its own stderr
+/// ([`profile_flag_refusals`]'s reading) is taken out and the line tried again, until it
+/// builds. The C++ driver is asked the same of `cxxflags` where the profile has a list of
+/// its own. So a compiler older than one flag of a profile is measured under the rest of
+/// it, and the checks that force the flag read what their own controls give: `unsupported`
+/// under `flag-unknown-to-driver` where the driver refuses the control too.
+///
+/// Only the measured builds lose the flag: a control arm that forces it is still handed it,
+/// which is how the check reads `unsupported`.
+///
+/// A line is left as given, and its builds fail as they did, where
+/// - a refused word selects the target, the runtime, the headers or the linker, which
+///   every arm carries, so the run would be about another target;
+/// - a refused word is half of a pair (`-Xclang -fnew`, `-z keyword`), which leaves the
+///   other half to take the next word;
+/// - a refusal does not say which whole word it refuses (`refused_words`): one item of
+///   a `-Wl,` list of several, or a bare `-z` named fewer times than the line hands it;
+/// - every word of `cxxflags` is refused, since an empty list means the C line;
+/// - the line still does not build once nothing it carries is refused, or the driver
+///   cannot be run.
+#[must_use]
+pub fn refused_profile_flags(
+    profile: &Profile,
+    c_driver: &Path,
+    cxx_driver: Option<&Path>,
+    workdir: &Path,
+) -> Vec<report::RejectedFlag> {
+    use report::RejectedFlag;
+    if Conditions::profile_is_clean(profile) {
+        return Vec::new();
+    }
+    let Some(mut rejected) = refused_in_line(
+        c_driver,
+        Lang::C,
+        (RejectedFlag::CFLAGS, &profile.cflags),
+        &profile.ldflags,
+        workdir,
+    ) else {
+        return Vec::new();
+    };
+    if let Some(cxx_driver) = cxx_driver
+        && !profile.cxxflags.is_empty()
+    {
+        let ldflags: Vec<String> = profile
+            .ldflags
+            .iter()
+            .filter(|word| {
+                !rejected
+                    .iter()
+                    .any(|r| r.list == RejectedFlag::LDFLAGS && r.flag == **word)
+            })
+            .cloned()
+            .collect();
+        let more = refused_in_line(
+            cxx_driver,
+            Lang::Cxx,
+            (RejectedFlag::CXXFLAGS, &profile.cxxflags),
+            &ldflags,
+            workdir,
+        )
+        .unwrap_or_default();
+        // An empty `cxxflags` means the C++ builds take `cflags`
+        // ([`profile_flags_for`]), so a list whose every word is refused is left as given:
+        // taking them all out would build the C++ probes under the C line.
+        let emptied = profile.cxxflags.iter().all(|word| {
+            more.iter()
+                .any(|r| r.list == RejectedFlag::CXXFLAGS && r.flag == *word)
+        });
+        if !emptied {
+            rejected.extend(more);
+        }
+    }
+    rejected
+}
+
+/// [`refused_profile_flags`] for one driver's line, `own` then `ldflags`: the words taken
+/// out before the line built, or `None` where the line is left as given.
+fn refused_in_line(
+    driver: &Path,
+    lang: Lang,
+    own: (&'static str, &[String]),
+    ldflags: &[String],
+    workdir: &Path,
+) -> Option<Vec<report::RejectedFlag>> {
+    let source = workdir.join(match lang {
+        Lang::C => format!("{PROFILE_LINE_STEM}.c"),
+        Lang::Cxx => format!("{PROFILE_LINE_STEM}.cpp"),
+    });
+    std::fs::write(&source, PROFILE_LINE_SOURCE).ok()?;
+    let out = workdir.join(PROFILE_LINE_STEM);
+    let mut words: Vec<(&'static str, String)> = own
+        .1
+        .iter()
+        .map(|word| (own.0, word.clone()))
+        .chain(
+            ldflags
+                .iter()
+                .map(|word| (report::RejectedFlag::LDFLAGS, word.clone())),
+        )
+        .collect();
+    let mut rejected: Vec<report::RejectedFlag> = Vec::new();
+    // Each pass takes a word out or returns, so the line's length bounds the passes.
+    for _ in 0..=words.len() {
+        let line: Vec<String> = words.iter().map(|(_, word)| word.clone()).collect();
+        let record = compile::build(driver, &line, &source, &out, &[], None).ok()?;
+        if record.succeeded() {
+            return Some(rejected);
+        }
+        let supplied: BTreeSet<&str> = line
+            .iter()
+            .flat_map(|word| spellings(word))
+            .filter(|token| token.starts_with('-'))
+            .collect();
+        let refusals = refusals_among(&record, &supplied);
+        let refused = refused_words(&line, &refusals)?;
+        if refused.is_empty() {
+            return None;
+        }
+        // Named in the line's order, then taken out from the end, so each place still holds
+        // its word when it is reached.
+        for (at, refusal) in &refused {
+            let Some((list, flag)) = words.get(*at) else {
+                continue;
+            };
+            if !rejected.iter().any(|r| r.list == *list && r.flag == *flag) {
+                rejected.push(report::RejectedFlag {
+                    list,
+                    flag: flag.clone(),
+                    tool: publish_text(&refusal.tool, workdir),
+                    line: publish_text(&refusal.line, workdir),
+                });
+            }
+        }
+        for (at, _) in refused.into_iter().rev() {
+            words.remove(at);
+        }
+    }
+    None
+}
+
+/// The words of `line` that `refusals` name, each by its place and with the refusal that
+/// names it, in the line's order. `None`, so that the line is left as given, where a
+/// refusal does not say that a whole word, and that word alone, is refused:
+/// - a named word selects the target, the runtime, the headers or the linker, or is half
+///   of a pair the driver reads together ([`toolchain::read`]);
+/// - a `-Wl,` word hands the linker several options and the refusals name only some
+///   (`-Wl,--bogus,-z,relro`: taking the word out would take `-z relro` with it);
+/// - one refused spelling stands in several different words and the line that refused it
+///   names it fewer times than they are. A linker with no `-z` at all names it once for
+///   each `-Wl,-z,` word; one that names it once may mean a single keyword, and its
+///   sentence does not say which.
+fn refused_words<'r>(
+    line: &[String],
+    refusals: &'r [FlagRefusal],
+) -> Option<Vec<(usize, &'r FlagRefusal)>> {
+    let selecting: BTreeSet<String> = toolchain::target_selecting_flags(line)
+        .into_iter()
+        .chain(toolchain::runtime_selecting_flags(line))
+        .chain(toolchain::header_selecting_flags(line))
+        .chain(toolchain::linker_program_flags(line))
+        .collect();
+    let refused = |spelling: &str| refusals.iter().any(|r| r.flag == spelling);
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while let Some(word) = line.get(at) {
+        let next = at.saturating_add(1);
+        let span = toolchain::read(word, line.get(next).map(String::as_str))
+            .span()
+            .max(1);
+        let end = at.saturating_add(span).min(line.len());
+        for place in at..end {
+            let Some(covered) = line.get(place) else {
+                continue;
+            };
+            let Some(refusal) = refusals
+                .iter()
+                .find(|r| spellings(covered).any(|spelling| spelling == r.flag))
+            else {
+                continue;
+            };
+            if span != 1 || selecting.contains(covered) {
+                return None;
+            }
+            // The options the word hands on, where it is a `-Wl,` list: every one of them
+            // refused, or the word itself named.
+            let whole = refused(covered)
+                || spellings(covered)
+                    .skip(1)
+                    .filter(|piece| piece.starts_with('-'))
+                    .all(refused);
+            if !whole {
+                return None;
+            }
+            out.push((place, refusal));
+        }
+        at = end;
+    }
+    for refusal in refusals {
+        let named: Vec<&String> = out
+            .iter()
+            .filter(|(_, by)| std::ptr::eq(*by, refusal))
+            .filter_map(|(place, _)| line.get(*place))
+            .collect();
+        let different = named.iter().collect::<BTreeSet<_>>().len();
+        let times = rejection_tokens(&refusal.line)
+            .filter(|token| *token == refusal.flag)
+            .count();
+        if different > 1 && times < named.len() {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// [`profile_flag_rejection`], with the refused line kept apart.
@@ -3850,6 +4077,40 @@ pub fn rejection_is_a_refusal(line: &str) -> bool {
     REFUSED_PHRASES.iter().any(|p| lowered.contains(p))
 }
 
+/// The words of a rejection line that can name a rejected flag, each trimmed of the
+/// quotes and punctuation a tool sets around it. The flag a tool rejects comes before its
+/// suggestion, and the suggestion is a flag the tool *does* know (clang's `did you mean
+/// '-Wbar'?`), so only the text before it is read.
+fn rejection_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split("did you mean")
+        .next()
+        .unwrap_or(line)
+        .split_whitespace()
+        // Typographic quotes as well as ASCII: gcc quotes the offending flag with
+        // U+2018/U+2019 when the locale allows, so a token trimmed of `'` alone stays
+        // `\u{2018}-fstrict-flex-arrays=3\u{2019}` and matches nothing the profile supplied.
+        .map(|t| {
+            t.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '\'' | '"'
+                        | ','
+                        | '`'
+                        | '\u{2018}'
+                        | '\u{2019}'
+                        | '\u{201c}'
+                        | '\u{201d}'
+                        // Sentence punctuation, because a driver may keep talking after
+                        // naming the flag (clang's `'-Wtrampolines'; did you mean`).
+                        | ';'
+                        | '?'
+                        | '.'
+                        | '!'
+                )
+            })
+        })
+}
+
 /// The shared half of both rejection rules: the first line that says "I do not know this"
 /// *and* names one of `supplied`, as the rejected flags (sorted and distinct), the tool
 /// that said so, and the line. One copy, so the phrase list has one chance to miss a
@@ -3890,35 +4151,7 @@ fn flag_rejections<'a>(
         if lines == Lines::Refusals && line_is_a_warning_or_note(line) {
             continue;
         }
-        // The flag a tool rejects comes before its suggestion, and the suggestion is a flag
-        // the tool *does* know (clang's `did you mean '-Wbar'?`), so only the text before it
-        // names a rejected flag.
-        let named = line.split("did you mean").next().unwrap_or(line);
-        let mut rejected: Vec<&str> = named
-            .split_whitespace()
-            // Typographic quotes as well as ASCII: gcc quotes the offending flag with
-            // U+2018/U+2019 when the locale allows, so a token trimmed of `'` alone stays
-            // `\u{2018}-fstrict-flex-arrays=3\u{2019}` and matches nothing the profile supplied.
-            .map(|t| {
-                t.trim_matches(|c: char| {
-                    matches!(
-                        c,
-                        '\'' | '"'
-                            | ','
-                            | '`'
-                            | '\u{2018}'
-                            | '\u{2019}'
-                            | '\u{201c}'
-                            | '\u{201d}'
-                            // Sentence punctuation, because a driver may keep talking after
-                            // naming the flag (clang's `'-Wtrampolines'; did you mean`).
-                            | ';'
-                            | '?'
-                            | '.'
-                            | '!'
-                    )
-                })
-            })
+        let mut rejected: Vec<&str> = rejection_tokens(line)
             .filter(|t| supplied.contains(t))
             .collect();
         rejected.sort_unstable();
@@ -4953,6 +5186,7 @@ mod tests {
                 "-Wl,--no-copy-dt-needed-entries".to_owned(),
             ],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let build = |stderr: &str| compile::BuildRecord {
@@ -5006,6 +5240,207 @@ mod tests {
         assert!(profile_flag_rejection(&build(""), &profile).is_none());
     }
 
+    /// The places of `words` that [`refused_words`] takes out for `refusals`, each a
+    /// refused spelling and the line that refused it.
+    fn refused_places(words: &str, refusals: &[(&str, &str)]) -> Option<Vec<usize>> {
+        let line: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
+        let refusals: Vec<FlagRefusal> = refusals
+            .iter()
+            .map(|(flag, said)| FlagRefusal {
+                tool: "cc".to_owned(),
+                flag: (*flag).to_owned(),
+                line: (*said).to_owned(),
+            })
+            .collect();
+        refused_words(&line, &refusals).map(|found| found.into_iter().map(|(at, _)| at).collect())
+    }
+
+    /// [`refused_places`] where each of `flags` is refused on a line of its own, in gcc's
+    /// words.
+    fn places(words: &str, flags: &[&str]) -> Option<Vec<usize>> {
+        let said: Vec<String> = flags
+            .iter()
+            .map(|flag| format!("cc: error: unrecognized command-line option '{flag}'"))
+            .collect();
+        let refusals: Vec<(&str, &str)> = flags
+            .iter()
+            .copied()
+            .zip(said.iter().map(String::as_str))
+            .collect();
+        refused_places(words, &refusals)
+    }
+
+    #[test]
+    fn a_refusal_takes_a_linker_word_out_only_where_it_names_all_of_it() {
+        // A bare `-z`, which several different words hand the linker. A linker with no `-z`
+        // at all names it once for each (the macOS linker's line); one that names it once
+        // has not said which keyword it means, and the line is left as given.
+        let said = |words: &str, flag: &str, said: &str| refused_places(words, &[(flag, said)]);
+        assert_eq!(
+            said(
+                "-Wl,-z,relro -O2 -Wl,-z,now",
+                "-z",
+                "ld: unknown options: -z -z --as-needed"
+            ),
+            Some(vec![0, 2]),
+            "named once for each word that hands it on"
+        );
+        assert_eq!(
+            said(
+                "-Wl,-z,relro -O2 -Wl,-z,now",
+                "-z",
+                "ld.lld: error: unknown argument: -z"
+            ),
+            None,
+            "named once over two different words"
+        );
+        assert_eq!(
+            said(
+                "-O2 -Wl,-z,now",
+                "-z",
+                "ld.lld: error: unknown argument: -z"
+            ),
+            Some(vec![1]),
+            "named once over the one word that hands it on"
+        );
+
+        // A `-Wl,` list of several options: taken out only where each of them is refused.
+        assert_eq!(
+            places("-O2 -Wl,--bogus,-z,relro,-z,now", &["--bogus"]),
+            None,
+            "one refused item would take the linker's `-z relro` and `-z now` with it"
+        );
+        assert_eq!(
+            places("-O2 -Wl,--bogus,--worse", &["--bogus"]),
+            None,
+            "one of two"
+        );
+        assert_eq!(
+            places(
+                "-O2 -Wl,--bogus,--worse -Wl,-z,now",
+                &["--bogus", "--worse"]
+            ),
+            Some(vec![1]),
+            "each option of the list refused"
+        );
+        assert_eq!(
+            places("-O2 -Wl,--bogus,-z,relro", &["-Wl,--bogus,-z,relro"]),
+            Some(vec![1]),
+            "the driver names the word itself"
+        );
+    }
+
+    #[test]
+    fn a_refused_word_is_taken_out_only_where_it_stands_alone_and_selects_nothing() {
+        // A word of its own, by the driver's spelling and by the linker's, every occurrence.
+        assert_eq!(
+            places("-O2 -fnew -Wl,-z,now", &["-fnew"]),
+            Some(vec![1]),
+            "the driver's spelling"
+        );
+        assert_eq!(
+            places("-O2 -Wl,--as-needed -Wl,-z,now", &["--as-needed"]),
+            Some(vec![1]),
+            "the linker's spelling of a -Wl, word"
+        );
+        assert_eq!(places("-fnew -O2 -fnew", &["-fnew"]), Some(vec![0, 2]));
+        assert_eq!(places("-O2 -fnew", &[]), Some(Vec::new()));
+        assert_eq!(
+            places("-O2 -fnew", &["-fother"]),
+            Some(Vec::new()),
+            "a refusal that names no word of the line takes nothing out"
+        );
+
+        // Half of a pair the driver reads together: the line is left as given.
+        for pair in [
+            "-O2 -Xclang -fnew",
+            "-O2 -Xlinker --as-needed",
+            "-O2 --param -fnew",
+            "-O2 -z -fnew",
+        ] {
+            let refused = if pair.contains("--as-needed") {
+                "--as-needed"
+            } else {
+                "-fnew"
+            };
+            assert_eq!(places(pair, &[refused]), None, "{pair}");
+        }
+        assert_eq!(
+            places("-O2 -z now", &["-z"]),
+            None,
+            "the option of a pair, which would leave its value behind"
+        );
+        // The last word has nothing after it to take.
+        assert_eq!(places("-O2 -Xclang", &["-Xclang"]), Some(vec![1]));
+
+        // A word every arm carries: the run would be about another target or linker.
+        for selection in [
+            "--target=aarch64-linux-gnu",
+            "-m32",
+            "--sysroot=/opt/root",
+            "-fuse-ld=lld",
+            "-stdlib=libc++",
+        ] {
+            let words = format!("-O2 {selection} -fnew");
+            assert_eq!(places(&words, &[selection]), None, "{selection}");
+            assert_eq!(
+                places(&words, &["-fnew", selection]),
+                None,
+                "{selection}: nothing is taken out beside it"
+            );
+            assert_eq!(places(&words, &["-fnew"]), Some(vec![2]), "{selection}");
+        }
+    }
+
+    #[test]
+    fn a_profile_without_its_rejected_flags_names_them_and_keeps_its_id() {
+        let rejected = |list: &'static str, flag: &str| report::RejectedFlag {
+            list,
+            flag: flag.to_owned(),
+            tool: "cc".to_owned(),
+            line: format!("cc: error: unrecognized command-line option '{flag}'"),
+        };
+        let words =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|w| (*w).to_owned()).collect() };
+        let profile = Profile {
+            id: "explicit:0123456789ab".to_owned(),
+            flags_source: "user".to_owned(),
+            cflags: words(&["-O2", "-fnew", "-Wall", "-fnew"]),
+            cxxflags: words(&["-O2", "-fnew"]),
+            ldflags: words(&["-Wl,--as-needed", "-Wl,-z,now"]),
+            toolchain_note: None,
+            rejected_flags: Vec::new(),
+            compiler_environment: compile::CompilerEnvironment::of_this_run(),
+        };
+        let taken = [
+            rejected(report::RejectedFlag::CFLAGS, "-fnew"),
+            rejected(report::RejectedFlag::LDFLAGS, "-Wl,--as-needed"),
+        ];
+        let reduced = profile.clone().without(&taken);
+        assert_eq!(reduced.cflags, words(&["-O2", "-Wall"]), "every occurrence");
+        assert_eq!(
+            reduced.cxxflags,
+            words(&["-O2", "-fnew"]),
+            "a list the refusal did not name is as given"
+        );
+        assert_eq!(reduced.ldflags, words(&["-Wl,-z,now"]));
+        assert_eq!(reduced.rejected_flags, taken);
+        assert_eq!(reduced.id, profile.id);
+        // Taking the same flags out again, as a profile resolved a second time is, changes
+        // nothing and names nothing twice.
+        assert_eq!(
+            reduced.clone().without(&taken).rejected_flags,
+            reduced.rejected_flags
+        );
+        let published = serde_json::to_value(&reduced).expect("serializes");
+        assert_eq!(published["rejected_flags"][0]["list"], "cflags");
+        assert_eq!(published["rejected_flags"][1]["flag"], "-Wl,--as-needed");
+        assert!(
+            serde_json::to_value(&profile).expect("serializes")["rejected_flags"].is_null(),
+            "a profile taken whole publishes no list"
+        );
+    }
+
     #[test]
     fn a_warning_or_note_naming_a_profile_flag_is_not_a_refusal() {
         let mut profile = Profile {
@@ -5015,6 +5450,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: vec!["-Wl,--as-needed".to_owned()],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let build = |stderr: &str| compile::BuildRecord {
@@ -5090,6 +5526,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let build = |stderr: &str| compile::BuildRecord {
@@ -5836,6 +6273,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         // (flags, the reading, the twin's verdict or none in the run, withheld)
@@ -6359,6 +6797,7 @@ mod tests {
             cxxflags: vec!["-DCXX_SIDE".to_owned()],
             ldflags: vec!["-Wl,-z,now".to_owned()],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
 
@@ -6409,6 +6848,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: vec!["-fuse-ld=bfd".to_owned()],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let marked = check("link-defaults", "cet-marked");
@@ -6553,6 +6993,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: words("-fuse-ld=bfd --rtlib=compiler-rt -pthread -Wl,-z,now"),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let mut fed = 0_usize;
@@ -6680,6 +7121,7 @@ mod tests {
                 cxxflags: Vec::new(),
                 ldflags: Vec::new(),
                 toolchain_note: None,
+                rejected_flags: Vec::new(),
                 compiler_environment: compile::CompilerEnvironment::of_this_run(),
             };
             for check in &checks {
@@ -6807,6 +7249,7 @@ mod tests {
                     cxxflags: Vec::new(),
                     ldflags,
                     toolchain_note: None,
+                    rejected_flags: Vec::new(),
                     compiler_environment: compile::CompilerEnvironment::of_this_run(),
                 };
                 for check in &checks {
@@ -6869,6 +7312,7 @@ mod tests {
             cxxflags: words("-O2 -m32 -stdlib=libc++"),
             ldflags: words("-fuse-ld=bfd --rtlib=compiler-rt -pthread"),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         assert_eq!(
@@ -6933,6 +7377,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: vec!["-fuse-ld=bfd".to_owned(), "-Wl,-z,noexecstack".to_owned()],
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         let clean = clean_flags(&profile, probe.lang);
@@ -7021,6 +7466,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         assert_eq!(
@@ -7080,6 +7526,7 @@ mod tests {
             cxxflags: Vec::new(),
             ldflags: Vec::new(),
             toolchain_note: None,
+            rejected_flags: Vec::new(),
             compiler_environment: compile::CompilerEnvironment::of_this_run(),
         };
         assert!(Conditions::profile_is_clean(&empty));
