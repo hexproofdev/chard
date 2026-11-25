@@ -22,16 +22,23 @@
 #endif
 
 /*No landing pad: the first instruction is a `mov`, whatever `-mbranch-protection` says, since
- *top-level assembly is not the compiler's to instrument. */
+ *top-level assembly is not the compiler's to instrument.
+ *
+ *The symbol is global and hidden, so a PIE build takes its address PC-relative. A local
+ *symbol gets a GOT load, which Debian 12's gas 2.40 rewrites as a relocation against `.text`
+ *plus an offset whose addend ld drops: the pointer then reaches the first function in
+ *`.text`, a landing pad, and the target never runs. */
 __asm__(".text\n"
         "\t.balign 4\n"
+        "\t.globl chard_bti_target\n"
+        "\t.hidden chard_bti_target\n"
         "\t.type chard_bti_target, %function\n"
         "chard_bti_target:\n"
         "\tmov w0, #42\n"
         "\tret\n"
         "\t.size chard_bti_target, .-chard_bti_target\n");
 
-int chard_bti_target(void);
+__attribute__((visibility("hidden"))) int chard_bti_target(void);
 
 int main(void)
 {

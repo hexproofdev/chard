@@ -58,6 +58,10 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    the executable the driver links by default. A driver that refuses `-no-pie`, as gcc 4.6 and
    4.8 do, reads `relro-no-pie` `indeterminate` under `probe-unmeasured`; gcc 4.4 and earlier
    warn on the flag and link, and read the executable they build.
+7. On aarch64 with BTI, expect `bti-enforced` to read `on` or `off` where 0.2.0 read
+   `probe-invalid` under a compiler that builds PIE by default, as Debian 13's gcc 14.2 does.
+   Where the startup objects carry no BTI note, as Debian 12's do, it reads `unsupported` with
+   `gating.rule` `link-drops-marking`, as `branch-protection-marked` does there.
 
 ## 0.2.0
 

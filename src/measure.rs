@@ -2077,9 +2077,7 @@ pub fn run_check(
 
     // Each build the declared family reads is read here, once, into the field of its own
     // arm; `declared_gating` sees nothing else of the triple.
-    let positive_object = if report::LINK_ANDED_MARKINGS.contains(&check.id)
-        && controls.positive.outcome == Some(probe::Outcome::Absent)
-    {
+    let positive_object = if wants_positive_object(check, controls.positive.outcome, &positive) {
         let object_probe = Probe {
             link_mode: probe::LinkMode::Object,
             ..*probe
@@ -3046,8 +3044,12 @@ struct PositiveReading<'a> {
     /// The arm's predefined macros, empty when there is no arm to read them from.
     macros: Option<&'a BTreeMap<String, String>>,
     /// The arm compiled and not linked, as the check's own decoder read it, for a
-    /// link-ANDed marking whose linked arm read `absent` (`report::LINK_ANDED_MARKINGS`).
+    /// link-ANDed marking whose linked arm read `absent` (`report::LINK_ANDED_MARKINGS`);
+    /// for a check of `report::LINK_ANDED_ENFORCEMENTS`, the object's property note.
     object: Option<report::ObjectMarking>,
+    /// The marking a check of `report::LINK_ANDED_ENFORCEMENTS` rests on, as the linked arm
+    /// carries it; `None` for any other check or an unread artifact.
+    linked_marking: Option<bool>,
     /// The arm's own run's stdout, where it ran: the probe's instrument lines, which
     /// `report::subobject_bound_lost_in_wrapper` and `report::machine_lacks_shadow_stack`
     /// read.
@@ -3117,17 +3119,38 @@ impl<'a> DeclaredReadings<'a> {
                 scaffolding_rejection: positive_build
                     .and_then(|b| control_flag_rejection(b, SCAFFOLDING_FLAGS)),
                 macros: Some(&positive.macros),
-                object: positive_object.map(|object| {
+                object: positive_object.and_then(|object| {
+                    let sha256 = object
+                        .build
+                        .as_ref()
+                        .and_then(|b| b.artifact_sha256.clone());
+                    if let Some(bit) = report::enforcement_bit_name(check) {
+                        // The check's own decoder reads a run, and an object does not run.
+                        let marked = report::enforcement_marking(check, object.elf.as_ref()?)?;
+                        return Some(report::ObjectMarking {
+                            outcome: if marked {
+                                probe::Outcome::Present
+                            } else {
+                                probe::Outcome::Absent
+                            },
+                            observed: format!(
+                                "the object's property note carries {} {bit} bit",
+                                if marked { "the" } else { "no" }
+                            ),
+                            sha256,
+                        });
+                    }
                     let detection = reading(check, object).detection;
-                    report::ObjectMarking {
+                    Some(report::ObjectMarking {
                         outcome: detection.outcome,
                         observed: detection.observed,
-                        sha256: object
-                            .build
-                            .as_ref()
-                            .and_then(|b| b.artifact_sha256.clone()),
-                    }
+                        sha256,
+                    })
                 }),
+                linked_marking: positive
+                    .elf
+                    .as_ref()
+                    .and_then(|elf| report::enforcement_marking(check, elf)),
                 stdout: positive.run.as_ref().map(|r| r.stdout.as_str()),
                 run: positive.run.as_ref(),
                 native: positive.elf.as_ref().and_then(|e| {
@@ -3166,6 +3189,23 @@ impl<'a> DeclaredReadings<'a> {
     }
 }
 
+/// Whether `link-drops-marking` needs the positive arm compiled again without the link: the
+/// arm read `absent`, and the check is a link-ANDed marking or an enforcement whose linked
+/// arm carries no marking (`report::LINK_ANDED_ENFORCEMENTS`).
+fn wants_positive_object(
+    check: &Check,
+    positive_outcome: Option<probe::Outcome>,
+    positive: &Variant,
+) -> bool {
+    positive_outcome == Some(probe::Outcome::Absent)
+        && (report::LINK_ANDED_MARKINGS.contains(&check.id)
+            || positive
+                .elf
+                .as_ref()
+                .and_then(|elf| report::enforcement_marking(check, elf))
+                == Some(false))
+}
+
 /// The declared family, in the order it is consulted; the first that fires is the
 /// reason.
 fn declared_gating(
@@ -3202,7 +3242,12 @@ fn declared_gating(
         .or_else(|| {
             (verdict == Verdict::ProbeInvalid)
                 .then(|| {
-                    report::link_drop_limitation(check, positive.outcome, positive.object.as_ref())
+                    report::link_drop_limitation(
+                        check,
+                        positive.outcome,
+                        positive.linked_marking,
+                        positive.object.as_ref(),
+                    )
                 })
                 .flatten()
         })
@@ -13425,6 +13470,87 @@ mod tests {
             }),
             ..base
         }
+    }
+
+    /// Modelled on Ubuntu 24.04's clang 18.1 on an M2 (the site's `mac` leg, 2026-11-25):
+    /// the `-mbranch-protection=bti` arm's program carried no BTI bit and its branch to a
+    /// non-landing pad came back, while `branch-protection-marked` read `link-drops-marking`
+    /// from an object that carried the bit. The link drop names the cause the probe was
+    /// withholding as its own; a marked program whose branch landed stays withheld.
+    #[test]
+    fn bti_enforcement_reads_the_link_drop_from_the_positive_arms_object() {
+        let check = check_named("bti-enforced");
+        let aarch64 = |elf_type: &str, bti: bool| {
+            let mut elf = elf_with_report("");
+            elf.machine = "aarch64".to_owned();
+            elf.elf_type = elf_type.to_owned();
+            elf.aarch64_bti = bti;
+            elf
+        };
+        let mut object_build = build_with_stderr("");
+        object_build.artifact_sha256 = Some("b71".repeat(21) + "b");
+        let case = |linked_bti: bool| DeclaredCase {
+            probe: probe_of(check),
+            check,
+            libc: "glibc",
+            compiler: "clang",
+            positive: Variant {
+                elf: Some(aarch64("ET_DYN", linked_bti)),
+                build: Some(build_with_stderr("")),
+                run: Some(run_printing(
+                    "BTI hwcap=yes\nBTI branch=attempted\nBTI branch=landed returned=42\n",
+                )),
+                ..blank_variant()
+            },
+            positive_outcome: Some(probe::Outcome::Absent),
+            negative: Some(blank_variant()),
+            negative_outcome: Some(probe::Outcome::Absent),
+            clean: blank_variant(),
+            measured: blank_variant(),
+            line: None,
+            positive_object: Some(Variant {
+                elf: Some(aarch64("ET_REL", true)),
+                build: Some(object_build.clone()),
+                ..blank_variant()
+            }),
+        };
+        // `run_check` builds the object only for the unmarked, silent linked arm.
+        let absent = Some(probe::Outcome::Absent);
+        assert!(wants_positive_object(check, absent, &case(false).positive));
+        assert!(!wants_positive_object(check, absent, &case(true).positive));
+        assert!(!wants_positive_object(
+            check,
+            Some(probe::Outcome::Present),
+            &case(false).positive
+        ));
+        assert!(!wants_positive_object(check, absent, &blank_variant()));
+        assert!(wants_positive_object(
+            check_named("cet-marked"),
+            absent,
+            &blank_variant()
+        ));
+        assert!(!wants_positive_object(
+            check_named("noexecstack-enforced"),
+            absent,
+            &case(false).positive
+        ));
+        let gating = case(false)
+            .gating()
+            .expect("an unmarked linked arm beside a marked object is a link drop");
+        assert_eq!(gating.rule, report::gating_rule::LINK_DROPS_MARKING);
+        assert!(
+            gating
+                .reason
+                .contains("the object's property note carries the BTI bit"),
+            "{}",
+            gating.reason
+        );
+        assert!(
+            gating.reason.contains(&("b71".repeat(21) + "b")),
+            "{}",
+            gating.reason
+        );
+        assert!(case(true).gating().is_none());
     }
 
     /// [`reach`] for the declared family, through [`declared_gating`], the chain

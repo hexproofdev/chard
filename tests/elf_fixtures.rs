@@ -593,6 +593,7 @@ fn the_marking_checks_read_an_objects_build_attributes_and_never_a_programs() {
                     let gating = chard::report::link_drop_limitation(
                         check,
                         Some(Outcome::Absent),
+                        None,
                         Some(&object),
                     )
                     .expect("a gcc 16 object's marking names the link");

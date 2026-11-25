@@ -1299,7 +1299,8 @@ pub mod gating_rule {
         /// the one the read architecture's rows stand for.
         ArtifactAbi,
         /// The positive arm compiled and not linked: its object's digest and the marking the
-        /// check's own decoder read in it, beside the linked arm's `absent`.
+        /// check's own decoder read in it, or for a check of `LINK_ANDED_ENFORCEMENTS` the
+        /// object's property note, beside the linked arm's `absent`.
         ObjectMarking,
         /// The positive arm's own run: its `CHARD-BOS` line, quoted verbatim, giving the
         /// compiler's object size for a member at the call site and through an
@@ -1541,7 +1542,8 @@ pub mod gating_rule {
     };
     /// The positive arm's object carries the marking and its linked output does not: an
     /// input the link combined carries no property note, so the toolchain cannot express
-    /// the marking in a linked program.
+    /// the marking in a linked program, nor give a linked program the protection the
+    /// marking asks the loader for.
     pub const LINK_DROPS_MARKING: Rule = Rule {
         id: "link-drops-marking",
         premise: ToolchainFact,
@@ -4797,6 +4799,43 @@ pub fn freebsd_gating(
 /// one input without the note clears the bit in the output, whatever the compiler marked.
 pub const LINK_ANDED_MARKINGS: &[&str] = &["cet-marked", "branch-protection-marked", "gcs-marked"];
 
+/// A runtime check whose protection the kernel or loader grants only to a program that
+/// carries a link-ANDed marking: one link input without the note leaves the program
+/// unmarked and so unprotected, whatever the compiler marked.
+#[derive(Debug)]
+pub struct LinkAndedEnforcement {
+    pub check: &'static str,
+    /// The marking's name, as a reason prints it.
+    pub marking: &'static str,
+    /// The marking's bit in an artifact's facts.
+    pub bit: fn(&ElfFacts) -> bool,
+}
+
+/// The checks of [`LinkAndedEnforcement`]'s kind.
+pub const LINK_ANDED_ENFORCEMENTS: &[LinkAndedEnforcement] = &[LinkAndedEnforcement {
+    check: "bti-enforced",
+    marking: "BTI",
+    bit: |elf| elf.aarch64_bti,
+}];
+
+fn link_anded_enforcement(check: &Check) -> Option<&'static LinkAndedEnforcement> {
+    LINK_ANDED_ENFORCEMENTS.iter().find(|e| e.check == check.id)
+}
+
+/// The marking `check`'s protection rests on, as `elf` carries it: `None` for a check
+/// outside [`LINK_ANDED_ENFORCEMENTS`].
+#[must_use]
+pub fn enforcement_marking(check: &Check, elf: &ElfFacts) -> Option<bool> {
+    link_anded_enforcement(check).map(|e| (e.bit)(elf))
+}
+
+/// The name of the marking `check`'s protection rests on: `None` for a check outside
+/// [`LINK_ANDED_ENFORCEMENTS`].
+#[must_use]
+pub fn enforcement_bit_name(check: &Check) -> Option<&'static str> {
+    link_anded_enforcement(check).map(|e| e.marking)
+}
+
 /// The checks whose observable the link's inputs beyond the probe's own objects decide:
 /// the startup objects and the archives and libraries the library directories supply.
 pub const LINK_INPUT_READINGS: &[&str] = &[
@@ -5332,14 +5371,23 @@ pub struct ObjectMarking {
 }
 
 /// `link-drops-marking`: the positive control's linked output lacks the marking and its own
-/// object, built from the same flags without the link, carries it.
+/// object, built from the same flags without the link, carries it. For a check of
+/// [`LINK_ANDED_ENFORCEMENTS`] the arm's `absent` says only that the protection was not in
+/// effect, so `linked`, the marking as the linked arm carries it
+/// ([`enforcement_marking`]), must read unmarked: a marked program that ran unprotected is
+/// not the link's doing.
 #[must_use]
 pub fn link_drop_limitation(
     check: &Check,
     positive: Option<Outcome>,
+    linked: Option<bool>,
     object: Option<&ObjectMarking>,
 ) -> Option<Gating> {
-    if !LINK_ANDED_MARKINGS.contains(&check.id) || positive != Some(Outcome::Absent) {
+    let enforcement = enforcement_bit_name(check).is_some();
+    if !(LINK_ANDED_MARKINGS.contains(&check.id) || enforcement)
+        || positive != Some(Outcome::Absent)
+        || (enforcement && linked != Some(false))
+    {
         return None;
     }
     let object = object.filter(|o| o.outcome == Outcome::Present)?;
@@ -17549,7 +17597,7 @@ mod tests {
             observed: "IBT and SHSTK".to_owned(),
             sha256: Some("ab".repeat(32)),
         };
-        let fired = link_drop_limitation(cet, Some(Outcome::Absent), Some(&marked))
+        let fired = link_drop_limitation(cet, Some(Outcome::Absent), None, Some(&marked))
             .expect("a marked object beside a silent linked arm is a link drop");
         assert_eq!(fired.rule, gating_rule::LINK_DROPS_MARKING);
         assert!(fired.reason.contains(&"ab".repeat(32)), "{}", fired.reason);
@@ -17559,12 +17607,49 @@ mod tests {
             outcome: Outcome::Absent,
             ..marked.clone()
         };
-        assert!(link_drop_limitation(cet, Some(Outcome::Absent), Some(&unmarked)).is_none());
-        assert!(link_drop_limitation(cet, Some(Outcome::Absent), None).is_none());
-        assert!(link_drop_limitation(cet, Some(Outcome::Present), Some(&marked)).is_none());
-        assert!(link_drop_limitation(cet, None, Some(&marked)).is_none());
+        let drop = |check, positive, object| link_drop_limitation(check, positive, None, object);
+        assert!(drop(cet, Some(Outcome::Absent), Some(&unmarked)).is_none());
+        assert!(drop(cet, Some(Outcome::Absent), None).is_none());
+        assert!(drop(cet, Some(Outcome::Present), Some(&marked)).is_none());
+        assert!(drop(cet, None, Some(&marked)).is_none());
         let pie = corpus_check_by_id("pie").expect("pie is a corpus check");
-        assert!(link_drop_limitation(pie, Some(Outcome::Absent), Some(&marked)).is_none());
+        assert!(drop(pie, Some(Outcome::Absent), Some(&marked)).is_none());
+    }
+
+    /// Modelled on Ubuntu 24.04's clang 18.1 on an M2 (the site's `mac` leg, 2026-11-25):
+    /// the `-mbranch-protection=bti` arm's program carried no BTI bit and its branch to a
+    /// non-landing pad came back.
+    #[test]
+    fn bti_enforcement_names_the_link_drop_only_where_the_linked_program_is_unmarked() {
+        let bti = corpus_check_by_id("bti-enforced").expect("bti-enforced is a corpus check");
+        let marked = ObjectMarking {
+            outcome: Outcome::Present,
+            observed: "the object's property note carries the BTI bit".to_owned(),
+            sha256: Some("cd".repeat(32)),
+        };
+        let fired = link_drop_limitation(bti, Some(Outcome::Absent), Some(false), Some(&marked))
+            .expect("a marked object beside an unmarked, unprotected linked arm is a link drop");
+        assert_eq!(fired.rule, gating_rule::LINK_DROPS_MARKING);
+        assert!(fired.reason.contains("BTI bit"), "{}", fired.reason);
+        // A marked program whose branch landed is the loader's, and an unread note is
+        // nobody's.
+        for linked in [Some(true), None] {
+            assert!(
+                link_drop_limitation(bti, Some(Outcome::Absent), linked, Some(&marked)).is_none(),
+                "{linked:?}"
+            );
+        }
+        assert!(
+            link_drop_limitation(bti, Some(Outcome::Present), Some(false), Some(&marked)).is_none()
+        );
+        let unmarked = ObjectMarking {
+            outcome: Outcome::Absent,
+            ..marked
+        };
+        assert!(
+            link_drop_limitation(bti, Some(Outcome::Absent), Some(false), Some(&unmarked))
+                .is_none()
+        );
     }
 
     #[test]

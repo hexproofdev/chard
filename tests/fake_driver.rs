@@ -11996,6 +11996,45 @@ exec "$REAL" "$@""#,
             .is_some_and(|r| r.contains("while the same arm compiled and not linked does")),
         "{o:#}"
     );
+    if check != "branch-protection-marked" {
+        return;
+    }
+    // BTI enforced rests on the same note: the unmarked input leaves the `-mbranch-protection=bti`
+    // arm's program unmarked, its stray branch lands, and the object names the link.
+    let enforced = work.path("bti-enforced");
+    std::fs::create_dir_all(&enforced).expect("a workdir for the enforcement run");
+    let report = measure_establishing_the_kernel(
+        &driver,
+        &enforced,
+        &["--profile", "bare", "--probe", "bti-enforced"],
+    );
+    let o = report["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .find(|o| o["check"] == "bti-enforced")
+        .expect("the probe observes BTI enforcement");
+    // A container does not own the kernel that enforces BTI, and a kernel that gives no
+    // HWCAP2_BTI enforces it for nothing: neither can show the rule.
+    let gap = if o["gating"]["rule"] == "needs-vm" {
+        Some("the run is in a container, which does not own its kernel")
+    } else if o["controls"]["positive"]["detail"]
+        .as_str()
+        .is_some_and(|d| d.contains("BTI hwcap=no"))
+    {
+        Some("the kernel gave the process no HWCAP2_BTI")
+    } else {
+        None
+    };
+    if let Some(why) = gap {
+        common::capability_gap("a link clearing the BTI note under enforcement", why);
+        return;
+    }
+    assert_eq!(
+        o["gating"]["rule"].as_str(),
+        Some("link-drops-marking"),
+        "{o:#}"
+    );
 }
 
 #[test]
