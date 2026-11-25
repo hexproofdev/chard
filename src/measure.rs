@@ -627,7 +627,6 @@ const PROBE_MACRO_BRANCHES: &[(&str, &[&str])] = &[
         &["__FreeBSD__", "__OPTIMIZE__", "__clang__"],
     ),
     ("trapv", &["__clang__"]),
-    ("ub-null-check", &["__OPTIMIZE__"]),
     ("ub-signed-overflow", &["__OPTIMIZE__", "__clang__"]),
     ("ub-strict-aliasing", &["__OPTIMIZE__", "__clang__"]),
     ("zero-call-used-regs", &["__CET__"]),
@@ -6063,8 +6062,8 @@ mod tests {
         );
         assert_eq!(
             derived.len(),
-            10,
-            "the nine C probes a grep for the three names finds, and the C++ one"
+            9,
+            "the eight C probes a grep for the three names finds, and the C++ one"
         );
         for (id, _) in &declared {
             assert!(
@@ -11841,7 +11840,7 @@ mod tests {
     /// sentence is `detect_zero_init_padding`'s own, which is held to withholding it under
     /// the rule.
     fn reach_detector(rule: report::gating_rule::Rule) -> (report::Gating, String) {
-        let zipb_run = null_check_run("ZIPB pad=00 ctrl=00 ctrl_supported=0\n");
+        let zipb_run = run_printing("ZIPB pad=00 ctrl=00 ctrl_supported=0\n");
         let macros = BTreeMap::new();
         let zipb = crate::decode::runtime::detect_zero_init_padding(&Evidence {
             macros: &macros,
@@ -11963,7 +11962,7 @@ mod tests {
         assert!(report::detector_gating(Verdict::Indeterminate, &present).is_none());
 
         // The run gate overwrites it, as the later stage.
-        let mut capped = null_check_run("optimize=no\nfrontend=clang\noverflow-guard=ran");
+        let mut capped = run_printing("optimize=no\nfrontend=clang\noverflow-guard=ran");
         capped.output_truncated = true;
         let settled = settle_for(
             Verdict::Indeterminate,
@@ -12076,7 +12075,7 @@ mod tests {
 
         // A cut stream replaces the reading and drops the rule.
         let check = check_named("no-strict-overflow");
-        let mut capped = null_check_run("optimize=no\nfrontend=clang\noverflow-guard=ran");
+        let mut capped = run_printing("optimize=no\nfrontend=clang\noverflow-guard=ran");
         capped.output_truncated = true;
         let mut variant = blank_variant();
         variant.run = Some(capped);
@@ -12098,8 +12097,8 @@ mod tests {
     fn reach_run(rule: report::gating_rule::Rule) -> (report::Gating, String) {
         use report::gating_rule as g;
 
-        let check = check_named("no-delete-null-pointer-checks");
-        let mut run = null_check_run("null-check=deleted");
+        let check = check_named("no-strict-aliasing");
+        let mut run = run_printing(STORE_LOST);
         let quoted = if rule == g::RUN_DEADLINE_ELAPSED {
             run.deadline_ms = Some(4321);
             run.timed_out = true;
@@ -12114,7 +12113,7 @@ mod tests {
         let reading = Detection {
             outcome: probe::Outcome::Absent,
             level: None,
-            observed: "null-check=deleted".to_owned(),
+            observed: STORE_LOST.to_owned(),
             rule: None,
         };
         let gating = settle_for(
@@ -12163,7 +12162,7 @@ mod tests {
     /// facts with `elf.machine` set to `machine`.
     fn emulated_stack_clash(machine: &str) -> (&'static Check, runner::RunRecord, elf::ElfFacts) {
         let check = check_named("stack-clash-guard-page");
-        let run = null_check_run("SCPRT dist=8388620 n=67108864 ratio_pct=12");
+        let run = run_printing("SCPRT dist=8388620 n=67108864 ratio_pct=12");
         let mut elf = elf_with_report("");
         elf.machine = machine.to_owned();
         (check, run, elf)
@@ -12275,12 +12274,12 @@ mod tests {
             .flat_map(|p| p.checks)
             .filter(|c| c.run_basis() == Some(probe::RunBasis::Program))
             .collect();
-        // Fifteen, each measured to read alike natively and under emulation: twelve with the
-        // gating; `zero-call-used-regs`, measured on 2026-10-01 by running eight static aarch64
+        // Fourteen, each measured to read alike natively and under emulation;
+        // `zero-call-used-regs` was measured on 2026-10-01 by running eight static aarch64
         // builds of its probe (gcc 16.2.1 and clang 22.1.8 on Fedora 44 aarch64; none, `used-gpr`,
         // `used-gpr-arg`, `skip`) natively and under qemu-aarch64-static on Fedora 44 x86_64: every
         // `ZCUR` line identical.
-        assert_eq!(program.len(), 15, "the measured list");
+        assert_eq!(program.len(), 14, "the measured list");
         for check in program {
             let settled = settle_on(check, Some(&run), "aarch64");
             assert!(
@@ -12701,7 +12700,7 @@ mod tests {
         elf: Option<&elf::ElfFacts>,
         macos: bool,
     ) -> Settled {
-        let run = null_check_run(&format!("{line}SCPRT dist=8388620 n=67108864 ratio_pct=12"));
+        let run = run_printing(&format!("{line}SCPRT dist=8388620 n=67108864 ratio_pct=12"));
         settle_emulation(
             Settled {
                 verdict: decided,
@@ -13163,7 +13162,7 @@ mod tests {
             compiler: "clang",
             positive_outcome: Some(probe::Outcome::Absent),
             positive: Variant {
-                run: Some(null_check_run(
+                run: Some(run_printing(
                     "CHARD-BOS main1=8 main0=16 wrap1=16 glibc_wrappers=1 clang_path=?\n\
                      no-check-fired 0\n",
                 )),
@@ -13185,7 +13184,7 @@ mod tests {
         DeclaredCase {
             positive_outcome: Some(probe::Outcome::Indeterminate),
             positive: Variant {
-                run: Some(null_check_run(stdout)),
+                run: Some(run_printing(stdout)),
                 elf: Some(probe::tests::elf_with_report("")),
                 ..blank_variant()
             },
@@ -13210,7 +13209,7 @@ mod tests {
     /// run exited 127 with the loader's refusal and no stdout, over an x86_64 artifact the
     /// x86_64 kernel ran itself.
     fn loader_case(base: DeclaredCase) -> DeclaredCase {
-        let mut run = null_check_run("");
+        let mut run = run_printing("");
         run.exit_status = 127;
         run.stderr = format!("{LOADER_REFUSED}\n");
         DeclaredCase {
@@ -13232,7 +13231,7 @@ mod tests {
         let loader = || declared_case(g::LOADER_REFUSES_EXECSTACK);
         let with_stdout = |stdout: &str| DeclaredCase {
             positive: Variant {
-                run: Some(null_check_run(stdout)),
+                run: Some(run_printing(stdout)),
                 elf: Some(probe::tests::elf_with_report("")),
                 ..blank_variant()
             },
@@ -13335,7 +13334,7 @@ mod tests {
         );
         let honoured = DeclaredCase {
             positive: Variant {
-                run: Some(null_check_run(
+                run: Some(run_printing(
                     &IGNORED_TUNABLES.replace("tunables=ignored", "tunables=honoured"),
                 )),
                 elf: Some(probe::tests::elf_with_report("")),
@@ -13354,7 +13353,7 @@ mod tests {
 
         let loader = || declared_case(g::LOADER_REFUSES_EXECSTACK);
         assert_eq!(fired(&loader()), Some(g::LOADER_REFUSES_EXECSTACK));
-        let mut silent = null_check_run("");
+        let mut silent = run_printing("");
         silent.exit_status = 127;
         let no_line = DeclaredCase {
             negative: Some(Variant {
@@ -13789,11 +13788,11 @@ mod tests {
             .collect();
 
         // The level rule and a run rule, on a graded runtime check.
-        let mut killed = null_check_run("");
+        let mut killed = run_printing("");
         killed.timed_out = true;
         killed.exit_status = -1;
         killed.signal = Some("SIGKILL".to_owned());
-        let mut cut_run = null_check_run("");
+        let mut cut_run = run_printing("");
         cut_run.output_truncated = true;
         let graded_runtime = probe::CORPUS
             .iter()
@@ -13901,9 +13900,13 @@ mod tests {
         assert!(reached > 0, "the table is empty");
     }
 
-    /// A run record carrying `stdout`: for `no-delete-null-pointer-checks`, whose detector
-    /// reads a `null-check=` marker off it, and for the subobject rung's `CHARD-BOS` line.
-    fn null_check_run(stdout: &str) -> runner::RunRecord {
+    /// What `probes/ub_strict_aliasing.c` prints where an optimized build lost the store,
+    /// which `no-strict-aliasing` reads `absent`.
+    const STORE_LOST: &str = "optimize=yes\naliasing-store=lost";
+
+    /// A run record carrying `stdout`: for `no-strict-aliasing`, whose detector reads an
+    /// `aliasing-store=` marker off it, and for the subobject rung's `CHARD-BOS` line.
+    fn run_printing(stdout: &str) -> runner::RunRecord {
         runner::RunRecord {
             argv: vec!["probe".to_owned()],
             exit_status: 0,
@@ -13943,7 +13946,7 @@ mod tests {
         );
         let macros = BTreeMap::new();
         let read = |stdout: &str| {
-            let run = null_check_run(stdout);
+            let run = run_printing(stdout);
             crate::decode::runtime::detect_zero_init_padding(&Evidence {
                 macros: &macros,
                 elf: None,
@@ -13976,7 +13979,7 @@ mod tests {
 
     #[test]
     fn a_silent_overflow_handler_is_withheld_by_the_compiles_words() {
-        let run = null_check_run("optimize=yes\nfrontend=gcc\ngcc-major=16\noverflow-guard=ran\n");
+        let run = run_printing("optimize=yes\nfrontend=gcc\ngcc-major=16\noverflow-guard=ran\n");
         let macros = BTreeMap::new();
         let reading = crate::decode::runtime::detect_no_strict_overflow(&Evidence {
             macros: &macros,
@@ -14031,7 +14034,7 @@ mod tests {
     fn a_runtime_reading_over_a_cut_stream_is_withheld() {
         use probe::Outcome;
 
-        let check = check_named("no-delete-null-pointer-checks");
+        let check = check_named("no-strict-aliasing");
         assert_eq!(check.channel(), Channel::Runtime);
         let with_run = |run: runner::RunRecord| {
             let mut v = blank_variant();
@@ -14041,15 +14044,15 @@ mod tests {
         };
         let read = |v: &Variant| reading(check, v).detection;
 
-        let whole = with_run(null_check_run("null-check=deleted"));
+        let whole = with_run(run_printing(STORE_LOST));
         assert_eq!(
             read(&whole).outcome,
             Outcome::Absent,
             "a whole stream is read"
         );
 
-        for marker in ["null-check=deleted", "null-check=kept"] {
-            let mut capped = null_check_run(marker);
+        for marker in [STORE_LOST, "optimize=yes\naliasing-store=observed"] {
+            let mut capped = run_printing(marker);
             capped.output_truncated = true;
             let d = read(&with_run(capped));
             assert_eq!(d.outcome, Outcome::Indeterminate, "{marker}");
@@ -14059,7 +14062,7 @@ mod tests {
                 d.observed
             );
 
-            let mut unread = null_check_run(marker);
+            let mut unread = run_printing(marker);
             unread.output_error = Some("stdout: permission denied".to_owned());
             let d = read(&with_run(unread));
             assert_eq!(d.outcome, Outcome::Indeterminate, "{marker}");
@@ -14069,15 +14072,15 @@ mod tests {
         // The run beside a macro-channel check is evidence that check never read.
         let macro_check = check_named("ssp-level");
         assert_ne!(macro_check.channel(), Channel::Runtime);
-        let mut capped = null_check_run("");
+        let mut capped = run_printing("");
         capped.output_truncated = true;
         assert!(report::cut_stream_reading(macro_check, Some(&capped)).is_none());
     }
 
     #[test]
     fn a_cut_stream_on_the_measured_build_names_its_rule() {
-        let check = check_named("no-delete-null-pointer-checks");
-        let mut capped = null_check_run("null-check=deleted");
+        let check = check_named("no-strict-aliasing");
+        let mut capped = run_printing(STORE_LOST);
         capped.output_truncated = true;
         let reading = Detection {
             outcome: probe::Outcome::Indeterminate,
@@ -14107,7 +14110,7 @@ mod tests {
         assert_eq!(settled.verdict, Verdict::ProbeInvalid);
         assert!(settled.gating.is_none());
 
-        let whole = null_check_run("null-check=deleted");
+        let whole = run_printing(STORE_LOST);
         let settled = settle_for(
             Verdict::Off,
             check,
@@ -14127,8 +14130,8 @@ mod tests {
 
     #[test]
     fn a_killed_run_names_the_deadline_it_hit() {
-        let check = check_named("no-delete-null-pointer-checks");
-        let mut killed = null_check_run("");
+        let check = check_named("no-strict-aliasing");
+        let mut killed = run_printing("");
         killed.timed_out = true;
         killed.exit_status = -1;
         killed.signal = Some("SIGKILL".to_owned());
@@ -14206,7 +14209,7 @@ mod tests {
 
         // On every arm, a killed run's reading is replaced before the triple sees it.
         let mut killed_deleted = killed.clone();
-        killed_deleted.stdout = "null-check=deleted".to_owned();
+        killed_deleted.stdout = STORE_LOST.to_owned();
         let mut v = blank_variant();
         v.build = Some(variant_build(0, true));
         v.run = Some(killed_deleted);
@@ -14215,7 +14218,7 @@ mod tests {
         assert!(d.observed.contains("5000 ms deadline"), "{}", d.observed);
 
         // A probe that exited cleanly in the window is read.
-        let mut finished = null_check_run("null-check=deleted");
+        let mut finished = run_printing(STORE_LOST);
         finished.timed_out = true;
         v.run = Some(finished.clone());
         let d = reading(check, &v).detection;
@@ -14245,7 +14248,7 @@ mod tests {
             ".dynamic unreadable at entry 1 of 2 (offset 0x10)",
         )];
         let elves = [None, Some(&plain), Some(&truncated)];
-        let whole = null_check_run("null-check=kept\n");
+        let whole = run_printing("aliasing-store=observed\n");
         let mut capped = whole.clone();
         capped.output_truncated = true;
         let mut unreadable = whole.clone();

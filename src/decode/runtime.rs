@@ -1066,36 +1066,6 @@ fn unoptimized_guard_ran(run: &RunRecord) -> Detection {
     }
 }
 
-/// Did the null check survive the dereference that preceded it?
-pub(crate) fn detect_no_delete_null_checks(ev: &Evidence<'_>) -> Detection {
-    let Some(run) = ev.run else {
-        return Detection::indeterminate("probe not executed".to_owned());
-    };
-    if run.has_marker("null-check=kept") {
-        Detection::present(None, "the null check survived the dereference".to_owned())
-    } else if run.has_marker("null-check=deleted") {
-        Detection::absent("the null check was deleted".to_owned())
-    } else if run.has_marker("optimize=no")
-        && matches!(run.signal.as_deref(), Some("SIGSEGV" | "SIGBUS"))
-    {
-        // An unoptimized build that died of a memory fault: the build, not the flag.
-        Detection::withheld(
-            UNOPTIMIZED_BUILD_CANNOT_SHOW,
-            format!(
-                "the build was not optimized and the probe died (signal={:?})",
-                run.signal
-            ),
-        )
-    } else {
-        Detection::indeterminate(format!(
-            "no null-check reading in {:?} (exit={} signal={:?})",
-            excerpt_tail(ev, &run.stdout, 80),
-            run.exit_status,
-            run.signal
-        ))
-    }
-}
-
 /// Was the store through the incompatible pointer observed?
 pub(crate) fn detect_no_strict_aliasing(ev: &Evidence<'_>) -> Detection {
     let Some(run) = ev.run else {

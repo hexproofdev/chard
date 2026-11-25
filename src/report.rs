@@ -1091,8 +1091,9 @@ pub mod gating_rule {
         Applicability,
         /// After `decide`, on a discriminating triple whose reading the scale cannot grade.
         Level,
-        /// After `decide`, on a discriminating triple whose reading the detector withheld
-        /// under a rule it named ([`crate::probe::Detection::rule`]). Consulted after the
+        /// After `decide`, on a discriminating triple whose reading the detector, or a
+        /// predicate's deciding clause, withheld under a rule it named
+        /// ([`crate::probe::Detection::rule`]). Consulted after the
         /// level rule, where that did not speak. Overwritten by the run and artifact gates,
         /// as the level rule is.
         Detector,
@@ -1275,7 +1276,8 @@ pub mod gating_rule {
         /// The detector's word and the check's scale.
         DetectorLevel,
         /// The detector's own reason for withholding, `evidence.observed`, over the measured
-        /// run's markers and the build's compile line.
+        /// run's markers and the build's compile line, or a predicate clause's over the
+        /// measured artifact's facts.
         DetectorWithholding,
         /// How the measured run's stream was cut, as `RunRecord::stream_cut` words
         /// `run.output_truncated` and `run.output_error`.
@@ -1841,11 +1843,12 @@ pub mod gating_rule {
     /// The measured build was not optimized, and the check's observable does not depend on the
     /// flag without optimization: the store `no-strict-aliasing` watches is kept at `-O0` with
     /// the flag or without it, a flexible size `strict-flex-arrays` reads goes unanswered
-    /// (`-1`), the dead load `no-delete-null-pointer-checks` deletes is not deleted and faults,
-    /// and nothing caught `strict-flex-arrays-enforced`'s ctrl copy, where a C library that
-    /// gates its fortified wrappers on optimization, as glibc does, installs none. The control
-    /// arms are optimized, so the triple discriminates and the measured build alone cannot
-    /// answer: `indeterminate`. The detector names the rule in its reading.
+    /// (`-1`), the null check `no-delete-null-pointer-checks` reads is kept at `-O0` with the
+    /// flag or without it, and nothing caught `strict-flex-arrays-enforced`'s ctrl copy, where
+    /// a C library that gates its fortified wrappers on optimization, as glibc does, installs
+    /// none. The control arms are optimized, so the triple discriminates and the measured
+    /// build alone cannot answer: `indeterminate`. The detector names the rule in its reading,
+    /// or the predicate's clause does (`probe::CLAUSE_RULES`).
     pub const UNOPTIMIZED_BUILD_CANNOT_SHOW: Rule = Rule {
         id: "unoptimized-build-cannot-show",
         premise: InstrumentLimitation,
@@ -3942,8 +3945,9 @@ const ARTIFACT_PRECONDITIONS: &[ArtifactPrecondition] = &[
         holds: has_symbol_table,
         needs: NEEDS_SYMBOL_TABLE,
     },
-    // `optimization-applied` has no row though it reads `.symtab` alone: the flag is not
-    // inert without one, and its predicate's `not-an-object` clause withholds it.
+    // `optimization-applied` and `no-delete-null-pointer-checks` have no row though each
+    // reads `.symtab` alone: the flag is not inert without one, and the predicate's
+    // `not-an-object` clause withholds it.
     ArtifactPrecondition {
         check: "pic-object-relocs",
         holds: has_symbol_table,
@@ -30503,13 +30507,13 @@ mod tests {
     fn a_run_withholding_raises_no_base_inference_contradiction() {
         use Outcome::{Absent, Present};
 
-        let (_, check) = corpus_pair("no-delete-null-pointer-checks");
+        let (_, check) = corpus_pair("no-strict-aliasing");
         assert_eq!(check.channel(), Channel::Runtime);
         let record = |killed: bool| RunRecord {
             argv: vec!["probe".to_owned()],
             exit_status: if killed { -1 } else { 0 },
             signal: killed.then(|| "SIGKILL".to_owned()),
-            stdout: "null-check=deleted".to_owned(),
+            stdout: "optimize=yes\naliasing-store=lost".to_owned(),
             stderr: String::new(),
             timed_out: killed,
             deadline_ms: Some(5000),
@@ -36332,14 +36336,15 @@ mod tests {
         assert!(has_symtab(&tables(&["SHT_SYMTAB"])));
         assert!(!has_symtab(&tables(&[".dynsym"])));
         assert!(!has_symtab(&tables(&[])));
-        // `optimization-applied` attributes calls through `.symtab` alone, but an object
-        // without one was compiled at its level all the same, so no row calls the flag
-        // inert there; its predicate withholds the reading instead.
+        // `optimization-applied` and `no-delete-null-pointer-checks` attribute calls through
+        // `.symtab` alone, but an object without one was compiled at its level and under its
+        // flags all the same, so no row calls either flag inert there; the predicate
+        // withholds the reading instead.
         assert!(
-            !ARTIFACT_PRECONDITIONS
-                .iter()
-                .any(|p| p.check == "optimization-applied"),
-            "a stripped object does not make the optimisation level inert"
+            !ARTIFACT_PRECONDITIONS.iter().any(|p| {
+                ["optimization-applied", "no-delete-null-pointer-checks"].contains(&p.check)
+            }),
+            "a stripped object makes neither the optimisation level nor the null-check flag inert"
         );
     }
 

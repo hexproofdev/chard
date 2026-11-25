@@ -2941,7 +2941,7 @@
           "items": {
             "type": "string"
           },
-          "description": "For a relocatable object, each defined STT_FUNC symbol in symbol-table order as `name:`, then `name:target` for each distinct named symbol a relocation inside the function's range refers to, sorted, and after the functions `?:target` for each one code outside every function refers to. `null`, which a report's `facts` store states, where the object is not relocatable, has no SHT_SYMTAB or is a 64-bit MIPS object; `ssp-level-emitted` reads it, and a relocation section the reader could not finish is a `relocations` truncation."
+          "description": "For a relocatable object, each defined STT_FUNC symbol in symbol-table order as `name:`, then `name:target` for each distinct named symbol a relocation inside the function's range refers to, sorted, and after the functions `?:target` for each one code outside every function refers to. `null`, which a report's `facts` store states, where the object is not relocatable, has no SHT_SYMTAB or is a 64-bit MIPS object; `ssp-level-emitted`, `optimization-applied` and `no-delete-null-pointer-checks` read it, and a relocation section the reader could not finish is a `relocations` truncation."
         },
         "symbol_tables": {
           "type": "array",

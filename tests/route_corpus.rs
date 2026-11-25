@@ -1842,17 +1842,6 @@ struct Reading {
     /// The level, as the report serializes it (`null` where there is none).
     level: String,
     rule: String,
-    /// What the report states of the controls, where it states both outcomes.
-    controls: Option<Controls>,
-}
-
-/// The two controls' `outcome` and the observation's `controls.withheld_because` (empty where
-/// the report gives none).
-#[derive(Clone, Debug)]
-struct Controls {
-    positive: String,
-    negative: String,
-    cause: String,
 }
 
 impl Reading {
@@ -1875,52 +1864,6 @@ fn verdict_word(verdict: Verdict) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
-}
-
-/// A plain run whose `probe-invalid` is the check's own reading under a driver family, not a
-/// harness failure: the probe's controls do not discriminate there, as its header records, so
-/// no state of a macro reaching it is measured through that check.
-struct Undiscriminated {
-    check: &'static str,
-    only: Only,
-    /// The `outcome` both controls read.
-    outcome: &'static str,
-    /// The observation's `controls.withheld_because`.
-    cause: &'static str,
-    /// The probe's measurement.
-    why: &'static str,
-}
-
-/// The [`Undiscriminated`] rows. A row excuses a reading only where the report states its
-/// outcome for both controls and its cause, so an arm that failed to build or run, a control
-/// that read otherwise, or a `probe-invalid` for another cause is still a harness failure. The
-/// frame prints each row with the plain readings it excused, and a row that excuses none
-/// wherever a driver of its family ran fails as stale (`judge_triples`), so a compiler of that
-/// family under which the controls discriminate retires the row.
-const UNDISCRIMINATED: &[Undiscriminated] = &[Undiscriminated {
-    check: "no-delete-null-pointer-checks",
-    only: Only::Clang,
-    outcome: "present",
-    cause: "negative-also-shows",
-    why: "under clang 22.1.8 both controls print null-check=kept, -fdelete-null-pointer-checks \
-          and -fno-delete-null-pointer-checks alike (probes/ub_null_check.c), so the triple \
-          reads probe-invalid",
-}];
-
-/// The [`UNDISCRIMINATED`] row that declares `reading`, a plain run's `probe-invalid` under
-/// `family` whose controls read the row's outcome for the row's cause, if one does.
-fn undiscriminated(reading: &Reading, family: Only) -> Option<usize> {
-    if reading.verdict != Verdict::ProbeInvalid {
-        return None;
-    }
-    let controls = reading.controls.as_ref()?;
-    UNDISCRIMINATED.iter().position(|row| {
-        row.check == reading.check
-            && row.only == family
-            && controls.positive == row.outcome
-            && controls.negative == row.outcome
-            && controls.cause == row.cause
-    })
 }
 
 /// A verdict that is a failure of the harness rather than a reading of the build.
@@ -2206,17 +2149,6 @@ fn reading(observations: &[Value], check: &'static str) -> Result<Reading, Strin
         verdict,
         level: o["level"].to_string(),
         rule: o["gating"]["rule"].as_str().unwrap_or("").to_owned(),
-        controls: o["controls"]["positive"]["outcome"]
-            .as_str()
-            .zip(o["controls"]["negative"]["outcome"].as_str())
-            .map(|(p, n)| Controls {
-                positive: p.to_owned(),
-                negative: n.to_owned(),
-                cause: o["controls"]["withheld_because"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
-            }),
     })
 }
 
@@ -3027,8 +2959,6 @@ struct Tally {
     /// [`HARNESS_ROUTES`] rows that declared one.
     harness_declared: usize,
     harness_met: BTreeMap<usize, usize>,
-    /// The plain runs' `probe-invalid` readings each [`UNDISCRIMINATED`] row excused, by row.
-    undiscriminated_met: BTreeMap<usize, usize>,
     plain: usize,
     readings: usize,
     /// The reached checks of the routes fed, which the readings must number.
@@ -3227,8 +3157,7 @@ fn combination(driver: &str, name: &str, spelling: &str, state: &[&str], check: 
 type Plain = BTreeMap<(usize, String, Direction, &'static [&'static str]), Vec<Reading>>;
 
 /// Judge the plain runs. A reached check that reads a harness failure holds no route of the
-/// state to anything (an [`UNDISCRIMINATED`] row's reading is counted under the row instead),
-/// and a state whose macro checks do not read the direction it was chosen for (a define's state
+/// state to anything, and a state whose macro checks do not read the direction it was chosen for (a define's state
 /// reading one present, other than at a level without the macro's own component
 /// ([`lacks_component`]), an undefine's reading none present where any reads the name) would
 /// pass its routes as unmoved; each fails here.
@@ -3259,15 +3188,12 @@ fn judge_plain(
             if !harness_state(r.verdict) {
                 continue;
             }
-            match undiscriminated(r, drivers[job.driver].family) {
-                Some(i) => *tally.undiscriminated_met.entry(i).or_default() += 1,
-                None => tally.failures.push(format!(
-                    "{label}: the plain run reads {} {} ({}), a harness failure, so no route in this state measures anything",
-                    r.check,
-                    verdict_word(r.verdict),
-                    r.named()
-                )),
-            }
+            tally.failures.push(format!(
+                "{label}: the plain run reads {} {} ({}), a harness failure, so no route in this state measures anything",
+                r.check,
+                verdict_word(r.verdict),
+                r.named()
+            ));
         }
         let own: Vec<&Reading> = readings
             .iter()
@@ -3330,7 +3256,6 @@ fn a_define_state_lacks_only_the_other_component() {
         verdict,
         level: level.to_owned(),
         rule: String::new(),
-        controls: None,
     };
     let bti = "__ARM_FEATURE_BTI_DEFAULT";
     let pac = "__ARM_FEATURE_PAC_DEFAULT";
@@ -3722,9 +3647,8 @@ fn triple_line(tally: &Tally) -> String {
     )
 }
 
-/// The frame's lines for the rows of [`MEASURES_NOTHING`], [`HARNESS_ROUTES`] and
-/// [`UNDISCRIMINATED`] that hold under the drivers the corpus ran, each with the triples or
-/// readings it named on this run.
+/// The frame's lines for the rows of [`MEASURES_NOTHING`] and [`HARNESS_ROUTES`] that hold
+/// under the drivers the corpus ran, each with the triples or readings it named on this run.
 fn row_lines(tally: &Tally, drivers: &[Driver]) -> Vec<String> {
     let mut lines = Vec::new();
     for row in MEASURES_NOTHING {
@@ -3761,19 +3685,6 @@ fn row_lines(tally: &Tally, drivers: &[Driver]) -> Vec<String> {
                 row.spellings
                     .map_or("every spelling".to_owned(), |s| s.join(", ")),
                 verdict_word(row.reads),
-                row.why
-            ));
-        }
-    }
-    for (i, row) in UNDISCRIMINATED.iter().enumerate() {
-        if let Some(n) = tally.undiscriminated_met.get(&i) {
-            lines.push(format!(
-                "  undiscriminated: {} under {} reads probe-invalid in the plain run, both \
-                 controls {} ({}), plain readings excused: {n}: {}",
-                row.check,
-                family_word(row.only),
-                row.outcome,
-                row.cause,
                 row.why
             ));
         }
@@ -3904,8 +3815,7 @@ fn reconcile(tally: &mut Tally, jobs: &[Job], drivers: &[Driver]) {
 /// Each fed triple that earned nothing is named by a [`MEASURES_NOTHING`] row, and each fed
 /// triple a row names earned nothing. A driver and macro with routes and none fed (every one
 /// inert, broken or errored) is named by a row of every spelling. Each row names something fed
-/// or routed wherever a driver it holds for ran, each [`HARNESS_ROUTES`] row declared a reading
-/// wherever a driver of its family ran, and each [`UNDISCRIMINATED`] row excused a plain run's
+/// or routed wherever a driver it holds for ran, and each [`HARNESS_ROUTES`] row declared a
 /// reading wherever a driver of its family ran.
 fn judge_triples(tally: &mut Tally, drivers: &[Driver]) {
     let mut met = BTreeSet::new();
@@ -3986,16 +3896,6 @@ fn judge_triples(tally: &mut Tally, drivers: &[Driver]) {
             failures.push(format!(
                 "HARNESS_ROUTES' row for {} under {} declared no reading here: retire it",
                 row.names.map_or("every macro".to_owned(), |n| n.join(", ")),
-                family_word(row.only)
-            ));
-        }
-    }
-    for (i, row) in UNDISCRIMINATED.iter().enumerate() {
-        let here = drivers.iter().any(|d| row.only == d.family);
-        if here && !tally.undiscriminated_met.contains_key(&i) {
-            failures.push(format!(
-                "UNDISCRIMINATED's row for {} under {} excused no plain run here: retire it",
-                row.check,
                 family_word(row.only)
             ));
         }
@@ -4863,7 +4763,6 @@ fn synthetic_reading(check: &'static str, verdict: Verdict) -> Reading {
         verdict,
         level: "null".to_owned(),
         rule: String::new(),
-        controls: None,
     }
 }
 
@@ -5036,7 +4935,6 @@ fn the_judges_hold_a_route_to_its_frame() {
         verdict,
         level: level.to_owned(),
         rule: rule.to_owned(),
-        controls: None,
     };
     let off = |check| read(check, Verdict::Off, "null", "");
     // `__PIC__` through a shadow is open at `on` level 2; at level 1, or at none, it is forged.
@@ -5113,7 +5011,6 @@ fn the_judges_compare_a_route_with_its_plain_run() {
         verdict,
         level: level.to_owned(),
         rule: rule.to_owned(),
-        controls: None,
     };
     let on = |level| read(Verdict::On, level, "");
     let held = |rule| read(Verdict::Indeterminate, "null", rule);
@@ -5132,104 +5029,38 @@ fn the_judges_compare_a_route_with_its_plain_run() {
 }
 
 #[test]
-fn the_judges_excuse_a_plain_run_only_under_its_undiscriminated_row() {
-    let check = "no-delete-null-pointer-checks";
-    let controls = |positive: &str, negative: &str, cause: &str| {
-        Some(Controls {
-            positive: positive.to_owned(),
-            negative: negative.to_owned(),
-            cause: cause.to_owned(),
-        })
-    };
-    let kept = || controls("present", "present", "negative-also-shows");
-    let judged_plain = |family: Only, verdict: Verdict, controls: Option<Controls>| {
-        let drivers = vec![synthetic_driver_of(family)];
-        let mut tally = Tally::default();
-        let reading = Reading {
-            controls,
-            ..synthetic_reading(check, verdict)
-        };
-        judge_plain(
-            &[job_under(family, "__OPTIMIZE__", None)],
-            &[Ok(Outcome::Readings(vec![reading]))],
-            &drivers,
-            &mut tally,
-        );
-        judge_triples(&mut tally, &drivers);
-        let failed = tally
-            .failures
-            .iter()
-            .any(|f| f.contains(&format!("the plain run reads {check} ")));
-        let stale = tally.failures.iter().any(|f| {
-            f.starts_with(&format!(
-                "UNDISCRIMINATED's row for {check} under clang excused no plain run here"
-            ))
-        });
-        let frame = row_lines(&tally, &drivers);
-        (tally, failed, stale, frame)
-    };
-    let (tally, failed, stale, frame) = judged_plain(Only::Clang, Verdict::ProbeInvalid, kept());
-    assert!(!failed && !stale, "{:?}", tally.failures);
-    assert_eq!(tally.undiscriminated_met.get(&0), Some(&1));
-    assert!(
-        frame.iter().any(|l| l.starts_with(&format!(
-            "  undiscriminated: {check} under clang reads probe-invalid in the plain run, both \
-             controls present (negative-also-shows), plain readings excused: 1: under clang \
-             22.1.8"
-        ))),
-        "{frame:?}"
-    );
-    // Under gcc the same reading is a harness failure, and the clang row is not judged.
-    let (tally, failed, stale, _) = judged_plain(Only::Gcc, Verdict::ProbeInvalid, kept());
-    assert!(failed && !stale, "{:?}", tally.failures);
-    assert!(tally.undiscriminated_met.is_empty());
-    // Under clang, either control reading otherwise, another cause, controls the report does
-    // not state, and a build failure are not the row's, and the row, excusing nothing, is stale.
-    for (verdict, controls) in [
-        (
-            Verdict::ProbeInvalid,
-            controls("present", "absent", "negative-also-shows"),
-        ),
-        (
-            Verdict::ProbeInvalid,
-            controls("absent", "present", "negative-also-shows"),
-        ),
-        (
-            Verdict::ProbeInvalid,
-            controls("present", "present", "regime-confounded"),
-        ),
-        (Verdict::ProbeInvalid, None),
-        (Verdict::BuildFailed, kept()),
-    ] {
-        let (tally, failed, stale, _) = judged_plain(Only::Clang, verdict, controls.clone());
-        assert!(
-            failed && stale,
-            "{verdict:?} {controls:?}: {:?}",
-            tally.failures
-        );
+fn the_judges_fail_a_plain_run_that_reads_a_harness_state() {
+    // Under either family: no row excuses one.
+    for family in [Only::Gcc, Only::Clang] {
+        for (verdict, fails) in [
+            (Verdict::ProbeInvalid, true),
+            (Verdict::BuildFailed, true),
+            (Verdict::RunFailed, true),
+            (Verdict::Off, false),
+            (Verdict::Indeterminate, false),
+        ] {
+            let drivers = vec![synthetic_driver_of(family)];
+            let mut tally = Tally::default();
+            judge_plain(
+                &[job_under(family, "__OPTIMIZE__", None)],
+                &[Ok(Outcome::Readings(vec![synthetic_reading(
+                    "no-strict-overflow",
+                    verdict,
+                )]))],
+                &drivers,
+                &mut tally,
+            );
+            let failed = tally
+                .failures
+                .iter()
+                .any(|f| f.contains("the plain run reads no-strict-overflow "));
+            assert_eq!(
+                failed, fails,
+                "{family:?} {verdict:?}: {:?}",
+                tally.failures
+            );
+        }
     }
-    // Another check under clang, its controls reading as the row's do, is not the row's.
-    let drivers = vec![synthetic_driver_of(Only::Clang)];
-    let mut tally = Tally::default();
-    let other = Reading {
-        controls: kept(),
-        ..synthetic_reading("no-strict-overflow", Verdict::ProbeInvalid)
-    };
-    judge_plain(
-        &[job_under(Only::Clang, "__OPTIMIZE__", None)],
-        &[Ok(Outcome::Readings(vec![other]))],
-        &drivers,
-        &mut tally,
-    );
-    assert!(
-        tally
-            .failures
-            .iter()
-            .any(|f| f.contains("the plain run reads no-strict-overflow ")),
-        "{:?}",
-        tally.failures
-    );
-    assert!(tally.undiscriminated_met.is_empty());
 }
 
 #[test]
@@ -5239,7 +5070,6 @@ fn the_judges_hold_a_triple_to_its_row() {
         verdict,
         level: level.to_owned(),
         rule: rule.to_owned(),
-        controls: None,
     };
     let off = |check| read(check, Verdict::Off, "null", "");
     // A triple read as its plain run: unnamed through `-D`, named through `CPATH`.
@@ -5367,17 +5197,6 @@ fn every_unmoved_and_harness_row_names_what_the_table_holds() {
             );
         }
         assert!(harness_state(row.reads) && !row.why.is_empty());
-    }
-    for row in UNDISCRIMINATED {
-        let check = row.check;
-        assert!(
-            listed
-                .iter()
-                .any(|m| reached(m).iter().any(|r| r.check == check)),
-            "no listed macro reaches {check}"
-        );
-        assert!(row.only != Only::Any, "{check}: a row of every family");
-        assert!(!row.outcome.is_empty() && !row.cause.is_empty() && !row.why.is_empty());
     }
 }
 

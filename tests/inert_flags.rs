@@ -913,11 +913,20 @@ const INERT_FORMS: &[InertForm] = &[
         check: "no-delete-null-pointer-checks",
         probe: "ub-null-check",
         flags: "-fno-delete-null-pointer-checks",
-        expected: &["run-failed", "probe-invalid", "indeterminate"],
-        applies: Applies::Always,
-        inert_because: "the check's own notes: without optimization the dead load is not \
-                        eliminated and the null dereference executes, so an unoptimized \
-                        profile cannot yield a verdict",
+        expected: &["indeterminate"],
+        applies: Applies::ElfArtifact,
+        inert_because: "an unoptimized build keeps the null check with the flag or without \
+                        it, which the object shows by the call it keeps behind a branch on a \
+                        local zero, so the reading is withheld",
+    },
+    InertForm {
+        check: "no-delete-null-pointer-checks",
+        probe: "ub-null-check",
+        flags: "-O2 -fno-delete-null-pointer-checks -fdelete-null-pointer-checks",
+        expected: &["off"],
+        applies: Applies::ElfArtifact,
+        inert_because: "a later -fdelete-null-pointer-checks countermands the flag, and the \
+                        object holds no call behind the null check",
     },
     InertForm {
         check: "no-strict-overflow",

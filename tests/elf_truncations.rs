@@ -1700,10 +1700,11 @@ fn an_object_with_no_symbol_table_names_none_and_records_no_truncation() {
         .flat_map(|p| p.checks.iter())
         .filter(|c| c.reads().contains(&ElfTable::Symbols))
     {
-        // An object without a symbol table was still compiled at its optimisation level, so
-        // the level is not inert there: no row gates `optimization-applied`, and its
+        // An object without a symbol table was still compiled at its optimisation level and
+        // under its setting of `-fdelete-null-pointer-checks`, so neither is inert there: no
+        // row gates `optimization-applied` or `no-delete-null-pointer-checks`, and each
         // predicate's `not-an-object` clause withholds it as `indeterminate` instead.
-        if check.id == "optimization-applied" {
+        if ["optimization-applied", "no-delete-null-pointer-checks"].contains(&check.id) {
             assert!(
                 report::artifact_limitation(
                     report::Verdict::Indeterminate,
@@ -1712,7 +1713,7 @@ fn an_object_with_no_symbol_table_names_none_and_records_no_truncation() {
                     Some(&none)
                 )
                 .is_none(),
-                "{}: no precondition calls the level inert",
+                "{}: no precondition calls the flag inert",
                 check.id
             );
             left_to_the_predicate += 1;
@@ -1743,14 +1744,15 @@ fn an_object_with_no_symbol_table_names_none_and_records_no_truncation() {
     // Ten: among them `trapv-helper-called`, `ubsan-trap-mode` and `fortify-printf-flag`,
     // which locate their functions through `.symtab`, `cet-endbr-emitted`, `plt-bypassed`,
     // `ssp-level-emitted`, and `pic-object-relocs`, which names a relocation's symbol through
-    // the symbol table; and `optimization-applied`, left to its predicate.
+    // the symbol table; and `optimization-applied` and `no-delete-null-pointer-checks`, each
+    // left to its predicate.
     assert_eq!(
         examined, 10,
         "the ten gated symbol-reading checks were examined"
     );
     assert_eq!(
-        left_to_the_predicate, 1,
-        "optimization-applied was examined"
+        left_to_the_predicate, 2,
+        "optimization-applied and no-delete-null-pointer-checks were examined"
     );
 }
 

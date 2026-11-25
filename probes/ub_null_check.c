@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 
-/* -fno-delete-null-pointer-checks probe (runtime channel).
+/* -fno-delete-null-pointer-checks probe (elf-static channel).
  *
  * The shape has a kernel CVE behind it. CVE-2009-1897 in the tun driver was a
  * dereference followed by a null check: `struct sock *sk = tun->sk;` and then, later,
@@ -14,84 +14,115 @@
  *
  * ## The shape
  *
- * A dereference whose result is unused, followed by a null check. The load is dead
- * and gets removed either way. What differs is whether the compiler keeps the
- * *inference the load licensed* (that the pointer cannot be null) and uses it to
- * delete the check. With the check deleted, `check_survives(NULL)` reaches the tail
- * and returns 1; with it kept, it returns 0.
+ * A load the compiler must keep, followed by a null check whose branch calls an
+ * external no object defines. A compiler that takes the load as proof the pointer is
+ * not null deletes the check and the call behind it, and the object it writes holds no
+ * reference to `chard_null_branch_kept`. A compiler told to keep the check keeps the
+ * call, and the object holds the reference. The unconditional call to
+ * `chard_null_anchor` is in the object either way, which is how the reader knows it
+ * attributed this function's references at all.
  *
- * Note what does not happen: nothing faults. The load is eliminated in both arms, so
- * the probe distinguishes the two outcomes by its answer rather than by dying. That
- * is deliberate, a probe that segfaults in one arm and not the other is measuring
- * the manner of death, and the manner of death here is a property of whether the zero
- * page happens to be mapped.
+ * Nothing runs. The probe is compiled and not linked, so the load never executes and
+ * the reading does not depend on whether address 0 is mapped where chard runs.
  *
- * ## Why the pointer is opaque
+ * ## Why the load is volatile
  *
- * `opaque` is `volatile` so the compiler cannot see that the argument is a null
- * literal, which makes the observable a property of the flag rather than of what the
- * caller happens to show the optimizer.
+ * A dead load (`int unused = *p;`) does not do. LLVM removes it before it infers
+ * anything from it, so clang keeps the check behind a dead load with the flag or
+ * without it, and a probe built on one cannot tell clang's two states apart. A load
+ * through a volatile-qualified lvalue survives in both compilers, and both infer from
+ * it.
  *
- * The paragraph that stood here claimed that with the pointer opaque "both compilers
- * delete the check and both restore it under `-fno-delete-null-pointer-checks`", and
- * said it had been measured. It is not true of clang 22.1.8, which prints
- * `null-check=kept` under BOTH arms, so the controls do not discriminate and there is
- * no verdict to be had, and `probe-invalid` is what a clang run reports. Measured,
- * this time:
+ * ## A build that was not optimized
  *
- *   gcc 16.1.1    -fdelete-null-pointer-checks     null-check=deleted
- *   gcc 16.1.1    -fno-delete-null-pointer-checks  null-check=kept
- *   clang 22.1.8  -fdelete-null-pointer-checks     null-check=kept
- *   clang 22.1.8  -fno-delete-null-pointer-checks  null-check=kept
+ * It keeps every branch, this one included, whatever the flag says, so the check's
+ * survival there shows nothing about the flag. The call to `chard_null_unoptimized`
+ * sits behind a branch on a local zero, which every level above -O0 folds, and its
+ * reference in the object marks the build as one that cannot answer.
  *
- * ## This probe needs optimization to run at all
+ * ## A null sanitizer
  *
- * Without it the dead load is not eliminated, so the dereference of a null pointer
- * actually executes and the probe dies on SIGSEGV. That is why every control arm here
- * carries its own `-O2`: measured under a profile with no optimization, this check
- * reports `run-failed`, which is the honest answer, the question cannot be put to a
- * build the optimizer never touched.
+ * -fsanitize=null puts its own null test before the load. Where that test aborts or
+ * traps, gcc sees the probe's check as dead behind it and removes the call with the
+ * flag passed, so the object would read as if the flag did nothing. The function is
+ * built without that sanitizer, which leaves the flag's own effect: gcc stops
+ * deleting null checks under -fsanitize=null whether or not the flag is passed, and
+ * the object shows the call; clang's objects are the same with the attribute and
+ * without it. gcc before 5 has no __has_attribute and gets no attribute.
+ *
+ * ## Measured
+ *
+ * The undefined `chard_null_*` symbols of the object, x86_64 unless noted:
+ *
+ *   -O0, either setting of the flag     anchor, branch_kept, unoptimized
+ *   -O1 to -O3, -Os, -Oz, -fno-delete   anchor, branch_kept
+ *   -O1 to -O3, -Os, -Oz, -fdelete      anchor
+ *   -O1 to -O3, -Os, -Oz, no flag       anchor
+ *
+ * on gcc 9.4, 11.4, 12.2 (also i386), 13.3, 14.4, 15.2, 15.3 and 16.2 (also aarch64)
+ * and clang 10.0, 14.0, 15.0, 18.1, 22.1 (also aarch64) and 23.1; gcc 9.4 and 11.4
+ * have no -Oz. -Og reads as -O1 does on all of them but gcc 9.4 and 11.4, which keep
+ * the check at -Og without the flag.
+ *
+ * Under -fsanitize=null and -fsanitize=undefined at -O2, recovering, aborting
+ * (-fno-sanitize-recover) and trapping (-fsanitize-undefined-trap-on-error, and
+ * -fsanitize-trap where the compiler has it), on gcc 9.4, 11.4, 12.2, 13.3, 14.4, 15.2
+ * and 16.2 and clang 10.0, 14.0, 15.0, 18.1, 22.1 and 23.1: gcc keeps the call with the
+ * flag and without it, clang with the flag only.
  */
 
 #include <stdio.h>
-
-/* The crash this probe takes leaves no core: `CHARD_NOT_DUMPABLE` in chard_selfreport.h. */
-#define CHARD_WANT_NOT_DUMPABLE
 
 #include "chard_selfreport.h"
 
 CHARD_EMIT_REPORT;
 
-/* Opaque to the optimizer: it must not see that this is a null literal. */
-static int *volatile opaque = (int *)0;
+#undef chard_null_anchor
+#undef chard_null_branch_kept
+#undef chard_null_unoptimized
+#undef chard_null_probe
+#undef keep
+#undef p
+#undef u
+#undef if
+#undef int
+#undef void
+#undef extern
+#undef return
+#undef volatile
+#undef __attribute__
+#undef used
+#undef no_sanitize
+#undef no_sanitize_undefined
+#undef CHARD_NULL_UNSANITIZED
 
-__attribute__((noinline)) static int check_survives(int *p) {
-    /* Dead load. Removed either way, but it licenses the inference `p != NULL`. */
-    int unused = *p;
-    (void)unused;
-    /* Deleted when that inference is kept. */
+#if defined(__has_attribute)
+#if __has_attribute(no_sanitize)
+#define CHARD_NULL_UNSANITIZED __attribute__((no_sanitize("null")))
+#elif __has_attribute(no_sanitize_undefined)
+#define CHARD_NULL_UNSANITIZED __attribute__((no_sanitize_undefined))
+#endif
+#endif
+#ifndef CHARD_NULL_UNSANITIZED
+#define CHARD_NULL_UNSANITIZED
+#endif
+
+extern void chard_null_anchor(void);
+extern void chard_null_branch_kept(void);
+extern void chard_null_unoptimized(void);
+
+CHARD_NULL_UNSANITIZED __attribute__((used)) int chard_null_probe(int *p)
+{
+    int keep = 0;
+    int u = *(volatile int *)p;
+
     if (!p) {
+        chard_null_branch_kept();
         return 0;
     }
-    return 1;
-}
-
-int main(void) {
-    int *p = opaque;
-    CHARD_NOT_DUMPABLE;
-    /* Before the dereference, and flushed: an unoptimized build executes the dead load and
-     * dies on it, and this line is then the detector's word that the death is the build's
-     * missing optimization rather than anything else. */
-#ifdef __OPTIMIZE__
-    printf("optimize=yes\n");
-#else
-    printf("optimize=no\n");
-#endif
-    fflush(stdout);
-    if (check_survives(p)) {
-        printf("null-check=deleted\n");
-    } else {
-        printf("null-check=kept\n");
+    if (keep) {
+        chard_null_unoptimized();
     }
-    return 0;
+    chard_null_anchor();
+    return u;
 }

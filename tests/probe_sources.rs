@@ -1465,6 +1465,74 @@ fn published_off(driver: &str, flags: &[&str], e: &Evaluation) -> bool {
         .is_none()
 }
 
+/// The null-sanitizer settings a build can carry beside `-fno-delete-null-pointer-checks`:
+/// recovering, aborting, and trapping in each spelling. A sanitizer test that aborts or traps
+/// makes the null check behind it dead in gcc, with the flag or without it.
+const NULL_SANITIZER_MODES: &[&[&str]] = &[
+    &["-fsanitize=null"],
+    &["-fsanitize=null", "-fno-sanitize-recover=null"],
+    &["-fsanitize=null", "-fsanitize-undefined-trap-on-error"],
+    &["-fsanitize=null", "-fsanitize-trap=null"],
+    &["-fsanitize=undefined", "-fno-sanitize-recover=all"],
+    &["-fsanitize=undefined", "-fsanitize-trap=undefined"],
+];
+
+#[test]
+fn the_null_check_probe_reads_the_flag_under_a_null_sanitizer() {
+    if !can_run("that a null sanitizer's own test does not stand in for the flag") {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(
+            "the null-check probe's object under a null sanitizer",
+            "the host cc emits Mach-O and chard reads only ELF",
+        );
+        return;
+    }
+    let work = common::Work::new("probe-sources", "null-check-sanitized");
+    let source = write_probe(&work, "ub-null-check", &|s| s.to_owned());
+    let mut read = 0usize;
+    for (driver, _) in sanitizer_drivers() {
+        for (i, mode) in NULL_SANITIZER_MODES.iter().enumerate() {
+            let object = work.path(&format!("{driver}-{i}.o"));
+            let out = Command::new(driver)
+                .arg("-O2")
+                .args(*mode)
+                .arg("-fno-delete-null-pointer-checks")
+                .arg("-c")
+                .arg("-I")
+                .arg(work.dir())
+                .arg("-o")
+                .arg(&object)
+                .arg(&source)
+                .output()
+                .expect("spawning the driver");
+            // A driver without the mode's spelling refuses the build, which reads nothing.
+            if !out.status.success() {
+                continue;
+            }
+            let facts = chard::elf::facts_for(&object).expect("the probe's object is ELF");
+            let view = Live {
+                macros: None,
+                elf: Some(&facts),
+            };
+            let e = predicate::evaluate(elf_static::null_check_kept(), &view)
+                .expect("a live view is complete");
+            assert_eq!(
+                (e.outcome, e.clause.as_str()),
+                (Outcome::Present, "null-check-kept"),
+                "{driver} {mode:?} with the flag: {:?}",
+                facts.function_references
+            );
+            read += 1;
+        }
+    }
+    assert!(
+        read > 0,
+        "no driver built the probe under any sanitizer mode"
+    );
+}
+
 #[test]
 fn a_trap_configuration_of_any_one_sanitizer_group_does_not_read_off() {
     if !can_run("that a trap configuration of any one sanitizer group does not read off") {

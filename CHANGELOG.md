@@ -42,6 +42,16 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
 4. Do not derive an `explicit:` id from `flags_sha256`: the id digests the lists as given, and
    `flags_sha256` the lists as passed, which differ where `rejected_flags` is present. Two
    `openssf-tldr` reports can carry different lists; `flags_sha256` tells them apart.
+5. Read `no-delete-null-pointer-checks` on the `elf-static` channel, where 0.2.0 had it on
+   `runtime`: `chard detect` over a stored 0.2.0 report finds no reading of the check, and
+   exits 1. In an optimized build expect `on` or `off` under clang 10 and later and under gcc
+   4.8 to 6, where 0.2.0 read `probe-invalid`. In an unoptimized build, which `bare` is where
+   the toolchain adds no `-O` of its own, those compilers read `indeterminate` with
+   `gating.rule` `unoptimized-build-cannot-show`. Under `-flto` the check reads `indeterminate`
+   with `artifact-lacks-run-witness`, and where the compiler writes no ELF object
+   `indeterminate` with no rule. A profile that defines or undefines `__OPTIMIZE__` gets a
+   measured reading, where 0.2.0 withheld it under `macro-supplied-by-profile`. clang 3.8 to 9
+   reads `probe-invalid` as before, optimized or not.
 
 ## 0.2.0
 

@@ -1336,10 +1336,29 @@ mod elf_static {
     /// The same above `-O0`: the anchor alone.
     const OPTIMISED_CALLS: &[&str] = &["chard_opt_probe:", "chard_opt_probe:chard_opt_anchor"];
 
+    /// `function_references` of `probes/ub_null_check.c`'s object above `-O0` with the null
+    /// check kept: the anchor and the call behind the check.
+    const NULL_CHECK_KEPT_CALLS: &[&str] = &[
+        "chard_null_probe:",
+        "chard_null_probe:chard_null_anchor",
+        "chard_null_probe:chard_null_branch_kept",
+    ];
+    /// The same with the check deleted: the anchor alone.
+    const NULL_CHECK_DELETED_CALLS: &[&str] =
+        &["chard_null_probe:", "chard_null_probe:chard_null_anchor"];
+    /// The same at `-O0`, under either setting of the flag: all three calls.
+    const NULL_CHECK_UNOPTIMIZED_CALLS: &[&str] = &[
+        "chard_null_probe:",
+        "chard_null_probe:chard_null_anchor",
+        "chard_null_probe:chard_null_branch_kept",
+        "chard_null_probe:chard_null_unoptimized",
+    ];
+
     /// Facts no synthetic object holds, each written on [`OBJECT_WITH_FUNCTIONS`] for the
     /// one check whose clause it reaches: a landing-pad table, a RETGUARD cookie section,
-    /// printf's checking call with flag 1, and the optimization probe's calls at `-O0` and
-    /// above it. The walk edits one other dimension at a time and leaves a check's own
+    /// printf's checking call with flag 1, the optimization probe's calls at `-O0` and
+    /// above it, and the null-check probe's calls with the check kept and deleted. The walk
+    /// edits one other dimension at a time and leaves a check's own
     /// fields as the base has them, so each clause is reached from its base.
     fn written_bases(object: &ElfFacts) -> Vec<(&'static str, &'static str, ElfFacts)> {
         let with_section = |name: String| {
@@ -1387,6 +1406,16 @@ mod elf_static {
                 "optimization-applied",
                 "the anchor alone",
                 with_calls(OPTIMISED_CALLS),
+            ),
+            (
+                "no-delete-null-pointer-checks",
+                "the call behind the null check",
+                with_calls(NULL_CHECK_KEPT_CALLS),
+            ),
+            (
+                "no-delete-null-pointer-checks",
+                "the anchor alone",
+                with_calls(NULL_CHECK_DELETED_CALLS),
             ),
         ]
     }
@@ -1802,6 +1831,67 @@ mod elf_static {
         &["chard_opt_probe:", "?:chard_opt_dead"],
     ];
 
+    /// The `function_references` lists of `probes/ub_null_check.c`'s object beyond
+    /// [`NULL_CHECK_KEPT_CALLS`], [`NULL_CHECK_DELETED_CALLS`] and
+    /// [`NULL_CHECK_UNOPTIMIZED_CALLS`], in the order
+    /// [`null_check_rows_read_their_clause_and_only_that`] expects them: the function with
+    /// no call read; a function whose name has the probe function's as a prefix holding the
+    /// calls; the call behind the local zero in a part split from the function, and outside
+    /// every range, each of which withholds as `unoptimized` though the call behind the null
+    /// check is read in the function; the call behind the null check outside every range,
+    /// alone and beside the one read in the function; that call in a part split from the
+    /// function (gcc's `.cold` naming), which reaches `call-elsewhere` rather than
+    /// `@otherwise`; and the two shapes of a target whose code lies outside every function's
+    /// range (the first ELF ABI of 64-bit PowerPC, read from a clang 22.1.8 object on
+    /// 2026-11-25): the
+    /// anchor alone under `?:`, which is `unattributed-call` and not `unread-call`, and all
+    /// three calls there, which is `unoptimized`.
+    const NULL_CHECK_ROWS: &[&[&str]] = &[
+        &["chard_null_probe:"],
+        &[
+            "chard_null_probe_x:",
+            "chard_null_probe_x:chard_null_anchor",
+            "chard_null_probe_x:chard_null_branch_kept",
+        ],
+        &[
+            "chard_null_probe:",
+            "chard_null_probe:chard_null_anchor",
+            "chard_null_probe:chard_null_branch_kept",
+            "chard_null_probe.cold:",
+            "chard_null_probe.cold:chard_null_unoptimized",
+        ],
+        &[
+            "chard_null_probe:",
+            "chard_null_probe:chard_null_anchor",
+            "chard_null_probe:chard_null_branch_kept",
+            "?:chard_null_unoptimized",
+        ],
+        &[
+            "chard_null_probe:",
+            "chard_null_probe:chard_null_anchor",
+            "?:chard_null_branch_kept",
+        ],
+        &[
+            "chard_null_probe:",
+            "chard_null_probe:chard_null_anchor",
+            "chard_null_probe:chard_null_branch_kept",
+            "?:chard_null_branch_kept",
+        ],
+        &[
+            "chard_null_probe:",
+            "chard_null_probe:chard_null_anchor",
+            "chard_null_probe.cold:",
+            "chard_null_probe.cold:chard_null_branch_kept",
+        ],
+        &["chard_null_probe:", "?:chard_null_anchor"],
+        &[
+            "chard_null_probe:",
+            "?:chard_null_anchor",
+            "?:chard_null_branch_kept",
+            "?:chard_null_unoptimized",
+        ],
+    ];
+
     #[test]
     fn an_unwind_table_alone_is_no_landing_pad_table() {
         let check = elf_static_checks()
@@ -1879,6 +1969,88 @@ mod elf_static {
             (got.clause.as_str(), got.outcome),
             ("not-an-object", indeterminate)
         );
+    }
+
+    #[test]
+    fn null_check_rows_read_their_clause_and_only_that() {
+        let check = elf_static_checks()
+            .into_iter()
+            .find(|c| c.id == "no-delete-null-pointer-checks")
+            .expect("the corpus ships no-delete-null-pointer-checks");
+        let base = object_with_functions();
+        let indeterminate = probe::Outcome::Indeterminate;
+        let expected = [
+            ("unread-call", indeterminate),
+            ("roll-call", indeterminate),
+            ("unoptimized", indeterminate),
+            ("unoptimized", indeterminate),
+            ("unattributed-call", indeterminate),
+            ("unattributed-call", indeterminate),
+            ("call-elsewhere", indeterminate),
+            ("unattributed-call", indeterminate),
+            ("unoptimized", indeterminate),
+            ("null-check-kept", probe::Outcome::Present),
+            ("@otherwise", probe::Outcome::Absent),
+            ("unoptimized", indeterminate),
+        ];
+        let rows: Vec<&[&str]> = NULL_CHECK_ROWS
+            .iter()
+            .copied()
+            .chain([
+                NULL_CHECK_KEPT_CALLS,
+                NULL_CHECK_DELETED_CALLS,
+                NULL_CHECK_UNOPTIMIZED_CALLS,
+            ])
+            .collect();
+        assert_eq!(rows.len(), expected.len(), "one expectation per row");
+        for (row, (clause, outcome)) in rows.iter().zip(expected) {
+            let mut facts = base.clone();
+            facts.function_references = Some(row.iter().map(|s| (*s).to_owned()).collect());
+            let got = live_evaluation(check, &BTreeMap::new(), Some(&facts));
+            assert_eq!(
+                (got.clause.as_str(), got.outcome),
+                (clause, outcome),
+                "row {row:?}"
+            );
+            // The clause that reads an unoptimized build names the rule a report publishes
+            // for one, and no other clause names any.
+            let macros = BTreeMap::new();
+            let named = check
+                .decode(&Evidence {
+                    macros: &macros,
+                    elf: Some(&facts),
+                    build: None,
+                    run: None,
+                    workdir: None,
+                })
+                .detection
+                .rule
+                .map(|r| r.rule().id);
+            assert_eq!(
+                named,
+                (clause == "unoptimized").then_some("unoptimized-build-cannot-show"),
+                "row {row:?}"
+            );
+        }
+        let mut facts = base;
+        facts.function_references = None;
+        let got = live_evaluation(check, &BTreeMap::new(), Some(&facts));
+        assert_eq!(
+            (got.clause.as_str(), got.outcome),
+            ("not-an-object", indeterminate)
+        );
+        // Every row of the table names a clause of its check's predicate that withholds.
+        for (id, clause, _) in probe::CLAUSE_RULES {
+            let withholds = elf_static_checks()
+                .into_iter()
+                .filter(|c| c.id == *id)
+                .flat_map(|c| &predicate_of(c).clauses)
+                .any(|c| c.id == *clause && c.then == Conclusion::Indeterminate);
+            assert!(
+                withholds,
+                "{id}: {clause} is a withholding clause of an elf-static check"
+            );
+        }
     }
 
     /// How many rows at the end of [`FUNCTION_ROWS`] hold `basic` to the marker and the
@@ -2210,6 +2382,8 @@ mod elf_static {
                     ElfField::FunctionReferences => FUNCTION_ROWS
                         .iter()
                         .chain(OPTIMIZATION_ROWS)
+                        .chain(NULL_CHECK_ROWS)
+                        .chain(&[NULL_CHECK_UNOPTIMIZED_CALLS])
                         .map(|row| Some(row.to_vec()))
                         .collect::<Vec<_>>(),
                     _ => LIST_ITEMS.iter().map(|item| Some(vec![*item])).collect(),

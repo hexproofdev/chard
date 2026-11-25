@@ -961,6 +961,117 @@ pub fn optimization_applied() -> &'static Predicate {
     &OPTIMIZATION_APPLIED
 }
 
+/// The function `probes/ub_null_check.c` defines, whose relocations `NULL_CHECK_KEPT`
+/// reads.
+pub const NULL_CHECK_FUNCTION: &str = "chard_null_probe";
+
+/// The external that function calls behind the null check that follows its load, which a
+/// compiler that infers a non-null pointer from the load deletes with the check.
+pub const NULL_CHECK_KEPT_CALLEE: &str = "chard_null_branch_kept";
+
+/// The external that function calls behind a branch on a local zero, which only an
+/// unoptimized build keeps.
+pub const NULL_CHECK_UNOPTIMIZED_CALLEE: &str = "chard_null_unoptimized";
+
+/// The external that function calls unconditionally, at every level.
+pub const NULL_CHECK_ANCHOR_CALLEE: &str = "chard_null_anchor";
+
+/// `-fno-delete-null-pointer-checks` read from the object `probes/ub_null_check.c` compiles
+/// to: `chard_null_probe` loads through its pointer, then calls `chard_null_branch_kept`
+/// behind a check that the pointer is null. An object whose function still refers to that
+/// external kept the check, and one whose function refers to its unconditional callee
+/// `chard_null_anchor` and to neither other external had the check deleted. An object
+/// that refers to `chard_null_unoptimized`, called behind a branch on a local zero, was
+/// built unoptimized, where the check survives with the flag or without it: withheld. The
+/// fact is [`crate::elf::ElfFacts::function_references`]; the probe's comment lists the
+/// compilers and levels the shape was measured on.
+static NULL_CHECK_KEPT: LazyLock<Predicate> = LazyLock::new(|| {
+    let f = NULL_CHECK_FUNCTION;
+    let reference = |callee: &str| {
+        Cond::AnyStartsWith(elf(ElfField::FunctionReferences), format!("{f}:{callee}"))
+    };
+    let anywhere =
+        |callee: &str| Cond::AnyContains(elf(ElfField::FunctionReferences), format!(":{callee}"));
+    let outside = |callee: &str| {
+        Cond::AnyStartsWith(
+            elf(ElfField::FunctionReferences),
+            format!("{UNATTRIBUTED_REFERENCE}{callee}"),
+        )
+    };
+    Predicate {
+        tables: vec![
+            ElfTable::SectionHeaders,
+            ElfTable::Symbols,
+            ElfTable::Relocations,
+        ],
+        clauses: vec![
+            // The two clauses `OPTIMIZATION_APPLIED` opens with, for its reasons.
+            clause(
+                "not-an-object",
+                missing(ElfField::FunctionReferences),
+                Conclusion::Indeterminate,
+                "the reader attributes no reference to a function in this artifact",
+            ),
+            clause(
+                "roll-call",
+                Cond::NoneOf(vec![Cond::AnyStartsWith(
+                    elf(ElfField::FunctionReferences),
+                    format!("{f}:"),
+                )]),
+                Conclusion::Indeterminate,
+                "the probe function is not listed with its references",
+            ),
+            // Before the reading, and wherever in the object the reference sits: a build
+            // that did not fold the branch on a local zero keeps the null check under either
+            // setting of the flag.
+            clause(
+                "unoptimized",
+                anywhere(NULL_CHECK_UNOPTIMIZED_CALLEE),
+                Conclusion::Indeterminate,
+                "the object still refers to the external the probe function calls behind a branch on a local zero, so the build was not optimized and keeps the null check with the flag or without it",
+            ),
+            // Before `unread-call`: where a target's code lies outside every function's
+            // range (64-bit PowerPC's ELFv1 descriptors), the anchor is there too, and this
+            // is the cause.
+            clause(
+                "unattributed-call",
+                Cond::Any(vec![
+                    outside(NULL_CHECK_ANCHOR_CALLEE),
+                    outside(NULL_CHECK_KEPT_CALLEE),
+                ]),
+                Conclusion::Indeterminate,
+                "code outside every function's range refers to an external the probe function calls",
+            ),
+            clause(
+                "unread-call",
+                Cond::NoneOf(vec![reference(NULL_CHECK_ANCHOR_CALLEE)]),
+                Conclusion::Indeterminate,
+                "the probe function does not refer to the external it calls at every level",
+            ),
+            clause(
+                "null-check-kept",
+                reference(NULL_CHECK_KEPT_CALLEE),
+                Conclusion::Present(LevelOf::None),
+                "the probe function still calls the external behind the null check that follows its load",
+            ),
+            // A part split from the function (gcc's `.cold` naming) may hold the call.
+            clause(
+                "call-elsewhere",
+                anywhere(NULL_CHECK_KEPT_CALLEE),
+                Conclusion::Indeterminate,
+                "another function of the object refers to the external called behind the null check",
+            ),
+        ],
+        otherwise: Conclusion::Absent,
+    }
+});
+
+/// The `null_check_kept` predicate.
+#[must_use]
+pub fn null_check_kept() -> &'static Predicate {
+    &NULL_CHECK_KEPT
+}
+
 /// The function `probes/ubsan_trap.c` defines for the code reader to search, which
 /// `elf::code::SCANS` lists.
 pub const UBSAN_TRAP_FUNCTION: &str = "chard_ubsan_trap_probe";
@@ -1613,6 +1724,7 @@ pub fn table() -> &'static [Entry] {
         ("fortify-printf-flag", fortify_printf_flag),
         ("trapv-helper-called", trapv_helper),
         ("optimization-applied", optimization_applied),
+        ("no-delete-null-pointer-checks", null_check_kept),
         ("cet-endbr-emitted", cet_endbr),
         ("plt-bypassed", plt_bypassed),
         ("pic-object-relocs", pic_object),
@@ -1622,18 +1734,15 @@ pub fn table() -> &'static [Entry] {
 #[cfg(test)]
 mod tests {
     use super::{
-        GOT_CALL_TYPES, NO_PLT_CALLEE, OPTIMIZATION_ANCHOR_CALLEE, OPTIMIZATION_DEAD_CALLEE,
-        OPTIMIZATION_FUNCTION, PLT_CALL_TYPES,
+        GOT_CALL_TYPES, NO_PLT_CALLEE, NULL_CHECK_ANCHOR_CALLEE, NULL_CHECK_FUNCTION,
+        NULL_CHECK_KEPT_CALLEE, NULL_CHECK_UNOPTIMIZED_CALLEE, OPTIMIZATION_ANCHOR_CALLEE,
+        OPTIMIZATION_DEAD_CALLEE, OPTIMIZATION_FUNCTION, PLT_CALL_TYPES,
     };
 
-    #[test]
-    fn the_optimisation_probe_names_no_symbol_a_prefix_would_take() {
-        let code = include_str!("../../probes/optimization_applied.c");
-        for name in [
-            OPTIMIZATION_FUNCTION,
-            OPTIMIZATION_ANCHOR_CALLEE,
-            OPTIMIZATION_DEAD_CALLEE,
-        ] {
+    /// `code`, a probe whose predicate matches `names` by prefix, names each of them and no
+    /// identifier that begins with one.
+    fn names_no_symbol_a_prefix_would_take(code: &str, names: &[&str]) {
+        for name in names {
             let mut rest = code;
             let mut seen = 0;
             while let Some(at) = rest.find(name) {
@@ -1647,18 +1756,12 @@ mod tests {
             }
             assert!(seen >= 1, "the probe names {name}");
         }
-        assert!(code.contains(&format!("{OPTIMIZATION_ANCHOR_CALLEE}();")));
-        assert!(code.contains(&format!("{OPTIMIZATION_DEAD_CALLEE}();")));
-        // The dead call is the one behind the branch on the local zero, and the anchor's is
-        // not.
-        let body = format!(
-            "int keep = 0;\n\n    {OPTIMIZATION_ANCHOR_CALLEE}();\n    if (keep) {{\n        \
-             {OPTIMIZATION_DEAD_CALLEE}();\n    }}\n}}"
-        );
-        assert!(code.contains(&body), "the probe's body is the one read");
-        assert_eq!(code.matches("();").count(), 2, "the probe makes two calls");
-        // Every word of the probe's code, read from the code itself, is undefined before the
-        // code, so a header cannot rename it by macro.
+    }
+
+    /// Every word of the probe's code, read from the code itself, is undefined before the
+    /// code, so a header cannot rename it by macro; `named` are words the code must hold,
+    /// which shows the code was read whole.
+    fn is_written_in_undefined_words(code: &str, named: &[&str]) {
         let after = code
             .split_once("CHARD_EMIT_REPORT;")
             .map(|(_, rest)| rest)
@@ -1673,13 +1776,7 @@ mod tests {
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
             .collect();
-        for name in [
-            OPTIMIZATION_FUNCTION,
-            OPTIMIZATION_ANCHOR_CALLEE,
-            OPTIMIZATION_DEAD_CALLEE,
-            "if",
-            "__attribute__",
-        ] {
+        for name in named {
             assert!(words.contains(name), "the code is read whole: {name}");
         }
         for name in &words {
@@ -1689,6 +1786,76 @@ mod tests {
                 .unwrap_or_else(|| panic!("the probe's code is written in {name}: {undef}"));
             assert!(at < code_at, "{name} before the code");
         }
+    }
+
+    #[test]
+    fn the_optimisation_probe_names_no_symbol_a_prefix_would_take() {
+        let code = include_str!("../../probes/optimization_applied.c");
+        let names = [
+            OPTIMIZATION_FUNCTION,
+            OPTIMIZATION_ANCHOR_CALLEE,
+            OPTIMIZATION_DEAD_CALLEE,
+        ];
+        names_no_symbol_a_prefix_would_take(code, &names);
+        assert!(code.contains(&format!("{OPTIMIZATION_ANCHOR_CALLEE}();")));
+        assert!(code.contains(&format!("{OPTIMIZATION_DEAD_CALLEE}();")));
+        // The dead call is the one behind the branch on the local zero, and the anchor's is
+        // not.
+        let body = format!(
+            "int keep = 0;\n\n    {OPTIMIZATION_ANCHOR_CALLEE}();\n    if (keep) {{\n        \
+             {OPTIMIZATION_DEAD_CALLEE}();\n    }}\n}}"
+        );
+        assert!(code.contains(&body), "the probe's body is the one read");
+        assert_eq!(code.matches("();").count(), 2, "the probe makes two calls");
+        is_written_in_undefined_words(
+            code,
+            &[
+                OPTIMIZATION_FUNCTION,
+                OPTIMIZATION_ANCHOR_CALLEE,
+                OPTIMIZATION_DEAD_CALLEE,
+                "if",
+                "__attribute__",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_null_check_probe_names_no_symbol_a_prefix_would_take() {
+        let code = include_str!("../../probes/ub_null_check.c");
+        let names = [
+            NULL_CHECK_FUNCTION,
+            NULL_CHECK_ANCHOR_CALLEE,
+            NULL_CHECK_KEPT_CALLEE,
+            NULL_CHECK_UNOPTIMIZED_CALLEE,
+        ];
+        names_no_symbol_a_prefix_would_take(code, &names);
+        // The load is volatile and comes first; the kept call is the one behind the null
+        // check, the unoptimized one behind the local zero, and the anchor's behind neither.
+        let body = format!(
+            "int keep = 0;\n    int u = *(volatile int *)p;\n\n    if (!p) {{\n        \
+             {NULL_CHECK_KEPT_CALLEE}();\n        return 0;\n    }}\n    if (keep) {{\n        \
+             {NULL_CHECK_UNOPTIMIZED_CALLEE}();\n    }}\n    {NULL_CHECK_ANCHOR_CALLEE}();\n    \
+             return u;\n}}"
+        );
+        assert!(code.contains(&body), "the probe's body is the one read");
+        assert_eq!(
+            code.matches("();").count(),
+            3,
+            "the probe makes three calls"
+        );
+        is_written_in_undefined_words(
+            code,
+            &[
+                NULL_CHECK_FUNCTION,
+                NULL_CHECK_ANCHOR_CALLEE,
+                NULL_CHECK_KEPT_CALLEE,
+                NULL_CHECK_UNOPTIMIZED_CALLEE,
+                "if",
+                "volatile",
+                "return",
+                "__attribute__",
+            ],
+        );
     }
     use crate::elf::reloc_type_name;
 

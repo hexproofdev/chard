@@ -588,7 +588,6 @@ const NON_DUMPABLE: &[&str] = &[
     "fortify_subobject.c",
     "pac_ret_enforced.c",
     "trapv.c",
-    "ub_null_check.c",
 ];
 
 /// What `main` may hold before `CHARD_NOT_DUMPABLE`, comments and blank lines aside: the
@@ -604,7 +603,6 @@ const BEFORE_THE_CALL: &[&str] = &[
     "unsigned long hwcap2;",
     "unsigned long hwcap;",
     "int written = 0;",
-    "int *p = opaque;",
     "std::setvbuf(stdout, nullptr, _IONBF, 0);",
     "std::setvbuf(stdout, NULL, _IONBF, 0);",
 ];

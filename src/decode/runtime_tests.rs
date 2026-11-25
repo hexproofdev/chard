@@ -4132,35 +4132,6 @@ fn an_unoptimized_build_names_the_rule_where_the_observable_needs_optimization()
     );
     assert_eq!(rule(&flex_o2), None, "{}", flex_o2.observed);
 
-    let mut died = flex_run("optimize=no\n");
-    died.exit_status = -1;
-    died.signal = Some("SIGSEGV".to_owned());
-    let null = on(detect_no_delete_null_checks, &died);
-    assert_eq!(null.outcome, Outcome::Indeterminate, "{}", null.observed);
-    assert_eq!(rule(&null), named, "{}", null.observed);
-    // A death that is not a memory fault (a deadline kill, an abort, a trap), an unoptimized
-    // build with no signal, and an optimized build that died name no rule.
-    for (stdout, signal) in [
-        ("optimize=no\n", Some("SIGKILL")),
-        ("optimize=no\n", Some("SIGABRT")),
-        ("optimize=no\n", Some("SIGILL")),
-        ("optimize=no\n", None),
-        ("optimize=yes\n", Some("SIGSEGV")),
-    ] {
-        let mut other = flex_run(stdout);
-        other.exit_status = -1;
-        other.signal = signal.map(str::to_owned);
-        let d = on(detect_no_delete_null_checks, &other);
-        assert_eq!(rule(&d), None, "{stdout:?} {signal:?}: {}", d.observed);
-    }
-    let mut bus = flex_run("optimize=no\n");
-    bus.exit_status = -1;
-    bus.signal = Some("SIGBUS".to_owned());
-    assert_eq!(rule(&on(detect_no_delete_null_checks, &bus)), named);
-    died.stdout = String::new();
-    let unsaid = on(detect_no_delete_null_checks, &died);
-    assert_eq!(rule(&unsaid), None, "{}", unsaid.observed);
-
     let s = "survived";
     let mut sfa = sfa_enforced_run([s, s, s, s, s]);
     sfa.stdout = "optimize=no\nlibc=?\nrows=5\n".to_owned();

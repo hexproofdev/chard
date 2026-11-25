@@ -501,29 +501,6 @@ const ROWS: &[Row] = &[
         ),
     },
     Row {
-        detector: "detect_no_delete_null_checks",
-        control: case("the null check survived", "null-check=kept\n"),
-        control_reads: Outcome::Present,
-        empty: Form::Cases(&[
-            case("empty stream", ""),
-            Case {
-                exit: -1,
-                signal: SIGSEGV,
-                ..case("empty stream, killed by a segfault", "")
-            },
-        ]),
-        zero: Form::NotApplicable("the reading is a word, not a count or a value"),
-        missing: Form::Cases(&[
-            case("the key with no value", "null-check=\n"),
-            case("the value with no key", "kept\n"),
-            case(
-                "a value that merely begins with the word `kept`",
-                "null-check=kept-over\n",
-            ),
-        ]),
-        arch: Form::NotApplicable("the probe's output names no architecture"),
-    },
-    Row {
         detector: "detect_no_strict_aliasing",
         control: case(
             "the store was lost in an optimized build",

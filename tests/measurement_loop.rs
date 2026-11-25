@@ -201,7 +201,7 @@ fn a_machine_reading_over_a_refused_artifact_is_withheld_on_a_run_without_a_witn
         return;
     }
     let (mut machine, mut program) = (0, 0);
-    for probe_id in ["stack-clash", "stack-exec-runtime", "ub-null-check"] {
+    for probe_id in ["stack-clash", "stack-exec-runtime", "ub-strict-aliasing"] {
         for o in over_a_refused_record(probe_id, &format!("refused-{probe_id}"), ":") {
             let rule = o.gating.as_ref().map(|g| g.rule.id);
             assert_ne!(

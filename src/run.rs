@@ -1019,7 +1019,7 @@ mod tests {
         assert!(!run.has_marker("overflow-guard=ran"));
         assert!(!run.has_marker("optimize=y"));
         assert!(run.has_marker_key("overflow-guard="));
-        assert!(!run.has_marker_key("null-check="));
+        assert!(!run.has_marker_key("aliasing-store="));
     }
 
     #[test]

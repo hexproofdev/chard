@@ -24,11 +24,10 @@ use crate::decode::diag::{
 };
 use crate::decode::runtime::{
     detect_auto_var_init, detect_auto_var_init_pattern, detect_bti_enforced, detect_cxx_assertions,
-    detect_fortify_percent_n, detect_fortify_runtime, detect_no_delete_null_checks,
-    detect_no_strict_aliasing, detect_no_strict_overflow, detect_pac_ret_enforced,
-    detect_shadow_stack, detect_stack_clash, detect_stack_exec, detect_strict_flex_arrays,
-    detect_strict_flex_arrays_enforced, detect_trapv, detect_zero_call_used_regs,
-    detect_zero_init_padding,
+    detect_fortify_percent_n, detect_fortify_runtime, detect_no_strict_aliasing,
+    detect_no_strict_overflow, detect_pac_ret_enforced, detect_shadow_stack, detect_stack_clash,
+    detect_stack_exec, detect_strict_flex_arrays, detect_strict_flex_arrays_enforced, detect_trapv,
+    detect_zero_call_used_regs, detect_zero_init_padding,
 };
 use crate::digest;
 use crate::elf::{ElfFacts, ElfTable};
@@ -604,7 +603,8 @@ pub struct Detection {
     /// Compact statement of what was actually seen; lands in `evidence`.
     pub observed: String,
     /// The gating rule the detector withheld under, where it withheld for a reason the
-    /// table names (`Self::withheld`): `measure::settle` publishes it as the observation's
+    /// table names (`Self::withheld`), or the rule a predicate's deciding clause names
+    /// ([`CLAUSE_RULES`]): `measure::settle` publishes it as the observation's
     /// `gating` where the triple discriminated. `None` for every other reading; an
     /// `indeterminate` whose reason is `observed` alone is one of those, and
     /// `coverage.withholding` counts it under `no_named_cause`.
@@ -1153,6 +1153,19 @@ impl Decoder {
     }
 }
 
+/// The predicate clauses that withhold under a named gating rule, as a code detector names
+/// one in its reading (`Detection::withheld`): the check, the clause's id and the rule.
+/// `measure::settle` publishes the rule as the observation's `gating` where the triple
+/// discriminated, with the clause's reason in it. A withholding clause not listed here is
+/// counted under `coverage.withholding`'s `no_named_cause`.
+pub const CLAUSE_RULES: &[(&str, &str, crate::report::gating_rule::DetectorRule)] = &[(
+    "no-delete-null-pointer-checks",
+    "unoptimized",
+    crate::report::gating_rule::DetectorRule::of(
+        crate::report::gating_rule::UNOPTIMIZED_BUILD_CANNOT_SHOW,
+    ),
+)];
+
 /// A detection, and the evaluation it came from where the decoder is a predicate.
 #[derive(Debug)]
 pub struct Decoding {
@@ -1240,6 +1253,18 @@ impl Check {
         self.decoder.predicate()
     }
 
+    /// The gating rule the deciding clause of this check's predicate withholds under, where
+    /// [`CLAUSE_RULES`] names one for it and the clause concluded `indeterminate`.
+    fn clause_rule(&self, eval: &Evaluation) -> Option<crate::report::gating_rule::DetectorRule> {
+        if eval.outcome != Outcome::Indeterminate {
+            return None;
+        }
+        CLAUSE_RULES
+            .iter()
+            .find(|(check, clause, _)| *check == self.id && *clause == eval.clause)
+            .map(|(_, _, rule)| *rule)
+    }
+
     /// Read `evidence` through this check's decoder: the one entry point every reading
     /// goes through, the measured build, every control arm and every replayed fixture
     /// alike.
@@ -1258,7 +1283,7 @@ impl Check {
                             outcome: eval.outcome,
                             level: eval.level.clone(),
                             observed: predicate::render_observed(p, &eval),
-                            rule: None,
+                            rule: self.clause_rule(&eval),
                         },
                         proof: Some(eval),
                     },
@@ -3380,7 +3405,10 @@ pub const CORPUS: &[Probe] = &[
         id: "ub-null-check",
         title: "Null checks survive a preceding dereference",
         lang: Lang::C,
-        link_mode: LinkMode::Executable,
+        // An object, because the probe's callees are undefined externals the link would
+        // need defined, and because nothing may run: the function dereferences its pointer
+        // before it tests it.
+        link_mode: LinkMode::Object,
         source_name: "ub_null_check.c",
         source: include_str!("../probes/ub_null_check.c"),
         link_libs: &[],
@@ -3389,20 +3417,17 @@ pub const CORPUS: &[Probe] = &[
         checks: &[Check {
             id: "no-delete-null-pointer-checks",
             flag: "-fno-delete-null-pointer-checks",
-            decoder: Decoder::Runtime {
-                detect: detector!(detect_no_delete_null_checks),
-                reads: &[],
-                basis: RunBasis::Program,
-            },
+            decoder: Decoder::ElfStatic(elf_static::null_check_kept),
             polarity: Polarity::Harden,
-            observable: "whether a null check following a dereference is still present",
+            observable: "a reference to chard_null_branch_kept from chard_null_probe, the \
+                         call behind a null check that follows a load through the pointer",
             levels: Levels::None,
             confidence: Confidence::High,
             positive: &["-O2", "-fno-delete-null-pointer-checks"],
             negative: &["-O2", "-fdelete-null-pointer-checks"],
             corroborates: None,
             regime: Regime::NotOwed(Specific {
-                reason: "a null check that survives its preceding dereference survives when the optimizer did not run or was told to keep it.",
+                reason: "a null check that survives its preceding dereference in an optimized build survives when the optimizer was told to keep it, does not delete it at that level, or is gcc under -fsanitize=null, which deletes none.",
                 profiles: PROFILES_WITH_FLAGS,
                 toolchains: GCC_AND_CLANG,
             }),
@@ -3410,7 +3435,6 @@ pub const CORPUS: &[Probe] = &[
             defects: &["optimizer-exploited-ub", "null-deref"],
             observes: Observes::Protection,
             references: &[GUIDE],
-            // Deliberately NOT gated off clang.
             gate: PORTABLE,
             notes: "CVE-2009-1897 in the tun driver is the worked example.",
         }],

@@ -3655,7 +3655,7 @@ fn a_control_arm_links_with_the_linker_the_profile_selects() {
     let prefix = work.dir().join("empty-prefix");
     std::fs::create_dir_all(&prefix).expect("creating the empty -B directory");
     let selection = format!("-B{}", prefix.display());
-    let mut probes = vec!["ub-null-check", "warn-all", "toolchain-macros"];
+    let mut probes = vec!["ub-strict-aliasing", "warn-all", "toolchain-macros"];
     if common::ELF_HOST {
         probes.push("link-defaults");
     } else {
@@ -3692,7 +3692,7 @@ fn a_control_arm_links_with_the_linker_the_profile_selects() {
             .map(|f| f.as_str().unwrap_or_default().to_owned())
             .collect()
     };
-    let mut linked = vec!["no-delete-null-pointer-checks", "warn-all"];
+    let mut linked = vec!["no-strict-aliasing", "warn-all"];
     if common::ELF_HOST {
         linked.push("pie");
     }
@@ -6963,7 +6963,7 @@ fn a_script_left_in_the_executables_place_is_withheld_and_never_run() {
             "--probe",
             "stack-exec-runtime",
             "--probe",
-            "ub-null-check",
+            "ub-strict-aliasing",
         ],
     );
     let facts = &report["facts"];
@@ -13137,7 +13137,7 @@ const CACHED_MEASUREMENT: [&str; 14] = [
     "--probe",
     "toolchain-macros",
     "--probe",
-    "ub-null-check",
+    "ub-strict-aliasing",
 ];
 
 /// The run's nonce and where it came from, as the report publishes them.
@@ -13506,7 +13506,7 @@ fn an_arm_whose_artifact_is_unwitnessed_is_unevaluable_and_says_nothing() {
         "--probe",
         "toolchain-macros",
         "--probe",
-        "ub-null-check",
+        "ub-strict-aliasing",
         "--probe",
         "warn-format",
         "--probe",
