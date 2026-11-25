@@ -254,15 +254,15 @@ pub const INVENTORY: &[Row] = &[
         flag: "-Wl,-z,relro",
         place: Place::TlDr,
         carried: Carried::Base,
-        reads: Reads::Checks(&["relro"]),
-        note: "one check reads the pair as a level",
+        reads: Reads::Checks(&["relro", "relro-shared-object", "relro-no-pie"]),
+        note: "each check reads the pair as a level, on its own link",
     },
     Row {
         flag: "-Wl,-z,now",
         place: Place::TlDr,
         carried: Carried::Base,
-        reads: Reads::Checks(&["relro"]),
-        note: "the full level of the relro check",
+        reads: Reads::Checks(&["relro", "relro-shared-object", "relro-no-pie"]),
+        note: "the full level of each relro check",
     },
     Row {
         flag: "-Wl,--as-needed",
@@ -871,7 +871,7 @@ pub const INVENTORY: &[Row] = &[
         flag: "--enable-relro",
         place: Place::Toolchain,
         carried: Carried::No("a linker build option, not a flag of a build"),
-        reads: Reads::Checks(&["relro"]),
+        reads: Reads::Checks(&["relro", "relro-shared-object", "relro-no-pie"]),
         note: "a linker default, read under the bare profile",
     },
     Row {

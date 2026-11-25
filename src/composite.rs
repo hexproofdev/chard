@@ -784,8 +784,9 @@ fn fhardened_constituents(
         "stack-clash-guard-page",
     ));
 
-    // relro must be *full*: the umbrella asks for -Wl,-z,relro AND -Wl,-z,now, and
-    // chard's single relro check reports `partial` when only the first is in force.
+    // relro must be *full*: the umbrella asks for -Wl,-z,relro AND -Wl,-z,now, and the
+    // relro check, which reads the default executable, reports `partial` when only the
+    // first is in force.
     {
         let o = find(obs, "relro");
         let level = o.and_then(|o| o.level.clone());

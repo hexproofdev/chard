@@ -52,6 +52,12 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    `indeterminate` with no rule. A profile that defines or undefines `__OPTIMIZE__` gets a
    measured reading, where 0.2.0 withheld it under `macro-supplied-by-profile`. clang 3.8 to 9
    reads `probe-invalid` as before, optimized or not.
+6. Where a list of check ids is fixed, add `relro-shared-object` and `relro-no-pie`, which read
+   RELRO on a shared object linked `-shared -fPIC` and on an executable linked `-no-pie`, from
+   the probes `shared-object-defaults` and `no-pie-defaults`. `relro` is unchanged and reads
+   the executable the driver links by default. A driver that refuses `-no-pie`, as gcc 4.6 and
+   4.8 do, reads `relro-no-pie` `indeterminate` under `probe-unmeasured`; gcc 4.4 and earlier
+   warn on the flag and link, and read the executable they build.
 
 ## 0.2.0
 

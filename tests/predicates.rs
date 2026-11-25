@@ -2862,10 +2862,14 @@ mod elf_static {
 
     #[test]
     fn checks_that_read_one_observable_share_a_predicate() {
-        const SHARED: [(&str, &str); 3] = [
+        const SHARED: [(&str, &str); 6] = [
             ("canary-emitted", "ssp-covers-small-arrays"),
             ("cet-marked", "cet-marked-object"),
             ("linker-default-noexecstack", "noexecstack"),
+            // RELRO read on three links: the default executable, `-no-pie` and `-shared`.
+            ("relro", "relro-no-pie"),
+            ("relro", "relro-shared-object"),
+            ("relro-no-pie", "relro-shared-object"),
         ];
         let named: BTreeSet<(&str, &str)> = SHARED.iter().copied().collect();
         let checks = elf_static_checks();

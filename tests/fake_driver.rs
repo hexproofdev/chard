@@ -684,6 +684,227 @@ exec "$REAL" "$@""#,
 }
 
 #[test]
+fn a_driver_that_does_not_know_no_pie_withholds_relro_no_pie_as_unmeasured() {
+    if !can_run("that a driver without -no-pie withholds relro-no-pie, never build-failed") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-no-pie-relro");
+    // gcc before 6, as gcc 4.8.5 answers it.
+    let driver = fake_driver(
+        work.dir(),
+        r#"for a in "$@"; do
+  case "$a" in
+    -no-pie)
+      echo "gcc: error: unrecognized command line option '-no-pie'" >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_probes(&driver, work.dir(), &["no-pie-defaults"]);
+
+    let obs = observation(&report, "relro-no-pie");
+    assert_eq!(obs["verdict"].as_str(), Some("indeterminate"), "{obs}");
+    assert_eq!(
+        obs["gating"]["rule"].as_str(),
+        Some("probe-unmeasured"),
+        "the output kind's own word is named, not the profile: {obs}"
+    );
+    assert!(
+        obs.get("controls").is_none_or(Value::is_null),
+        "no arm is built where the measured build could not be: {obs}"
+    );
+    let reason = obs["gating"]["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("unrecognized command line option '-no-pie'"),
+        "the withholding quotes the driver: {reason}"
+    );
+    assert!(
+        obs.get("build_rejection").is_none_or(Value::is_null),
+        "no profile flag was refused: {obs}"
+    );
+}
+
+#[test]
+fn a_refused_profile_word_beside_a_refused_no_pie_stays_the_profiles_build_failure() {
+    if !can_run("that a profile refusal is not read as the driver lacking -no-pie") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-pie-and-profile");
+    // Both lines on one stderr, as a driver that knows neither word writes them.
+    let driver = fake_driver(
+        work.dir(),
+        r#"said=
+case " $* " in
+  *" -fchard-no-such-flag "*)
+    echo "fakecc: error: unrecognized command-line option '-fchard-no-such-flag'" >&2
+    said=1 ;;
+esac
+case " $* " in
+  *" -no-pie "*)
+    echo "fakecc: error: unrecognized command line option '-no-pie'" >&2
+    said=1 ;;
+esac
+[ -n "$said" ] && exit 1
+exec "$REAL" "$@""#,
+    );
+
+    // Half of a pair the driver reads together, so the line is left as given.
+    let report = measure_explicit_published(
+        &work,
+        &driver,
+        "pair",
+        "-O2 -Xclang -fchard-no-such-flag",
+        &["no-pie-defaults"],
+    );
+
+    let obs = observation(&report, "relro-no-pie");
+    assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+    assert!(
+        obs["gating"].is_null(),
+        "the profile's refusal, not chard's: {obs}"
+    );
+    assert!(
+        obs["build_rejection"]
+            .as_str()
+            .is_some_and(|r| r.contains("-fchard-no-such-flag")),
+        "the profile's word is named: {obs}"
+    );
+}
+
+#[test]
+fn a_no_pie_link_that_fails_for_another_reason_is_build_failed() {
+    if !can_run("that only a driver refusing -no-pie makes relro-no-pie unmeasured") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-pie-link-fails");
+    let driver = fake_driver(
+        work.dir(),
+        r#"case " $* " in
+  *" -no-pie "*)
+    echo "ld: no_pie_link.c:(.text+0x5): undefined reference to 'chard_missing'" >&2
+    echo "collect2: error: ld returned 1 exit status" >&2
+    exit 1 ;;
+esac
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_probes(&driver, work.dir(), &["no-pie-defaults"]);
+
+    let obs = observation(&report, "relro-no-pie");
+    assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+    assert!(
+        obs["gating"].is_null(),
+        "no rule names a link failure: {obs}"
+    );
+}
+
+/// A wrapper that hands the real driver the link defaults a distribution's spec file adds,
+/// ahead of the caller's own words so a control's `-z norelro` still undoes them: `always`
+/// on every link of a C source, and `pie` with `-fPIE -pie` on a link that asks for neither
+/// `-shared` nor `-no-pie`, as Ubuntu's gcc passes `-z now` in `LD_PIE_SPEC` alone.
+fn link_spec_driver(work: &Path, always: &str, pie: &str) -> PathBuf {
+    fake_driver(
+        work,
+        &format!(
+            r#"source=; nolink=; nopie=
+for a in "$@"; do
+  case "$a" in
+    *.c) source=1 ;;
+    -c|-E|-S|-dM|-r) nolink=1 ;;
+    -shared|-no-pie|-static) nopie=1 ;;
+  esac
+done
+if [ -z "$source" ] || [ -n "$nolink" ]; then exec "$REAL" "$@"; fi
+if [ -n "$nopie" ]; then exec "$REAL" {always} "$@"; fi
+exec "$REAL" {always} {pie} "$@""#
+        ),
+    )
+}
+
+/// The verdict and level of each RELRO check under `bare` through `driver`.
+fn relro_readings(driver: &Path, work: &Path) -> Vec<(String, String, String)> {
+    let report = measure_probes(
+        driver,
+        work,
+        &["link-defaults", "shared-object-defaults", "no-pie-defaults"],
+    );
+    ["relro", "relro-shared-object", "relro-no-pie"]
+        .iter()
+        .map(|check| {
+            let obs = observation(&report, check);
+            (
+                (*check).to_owned(),
+                obs["verdict"].as_str().unwrap_or("?").to_owned(),
+                obs["level"].as_str().unwrap_or("-").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn reading(check: &str, verdict: &str, level: &str) -> (String, String, String) {
+    (check.to_owned(), verdict.to_owned(), level.to_owned())
+}
+
+#[test]
+fn bind_now_on_the_pie_link_alone_reads_full_for_the_executable_and_partial_beside_it() {
+    if !can_run("that -z now tied to the PIE link reads partial on the other two links") {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(
+            "RELRO on three links",
+            "the readings are taken from an ELF artifact, and this host's cc writes Mach-O",
+        );
+        return;
+    }
+    let work = common::Work::new("fakedriver", "relro-pie-spec");
+    // Ubuntu's gcc, 13.3.0 on 24.04 and 15.2.0 on 26.04: `-z relro` in
+    // `DISTRO_DEFAULT_LINK_SPEC`, `-z now` in `LD_PIE_SPEC` (Launchpad 2078989).
+    // `-z lazy` pins the binding binutils defaults to, whatever the host's `cc` adds.
+    let driver = link_spec_driver(
+        work.dir(),
+        "-Wl,-z,relro -Wl,-z,lazy",
+        "-fPIE -pie -Wl,-z,now",
+    );
+    assert_eq!(
+        relro_readings(&driver, work.dir()),
+        [
+            reading("relro", "on", "full"),
+            reading("relro-shared-object", "partial", "partial"),
+            reading("relro-no-pie", "partial", "partial"),
+        ]
+    );
+}
+
+#[test]
+fn bind_now_on_every_link_reads_full_on_all_three() {
+    if !can_run("that -z relro -z now on every link reads full on the three links") {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(
+            "RELRO on three links",
+            "the readings are taken from an ELF artifact, and this host's cc writes Mach-O",
+        );
+        return;
+    }
+    let work = common::Work::new("fakedriver", "relro-every-link");
+    // Wolfi's gcc 16.2.0 through the wrapper its image puts first on PATH: `-z relro -z now`
+    // in the `*link` spec, which every link gets.
+    let driver = link_spec_driver(work.dir(), "-Wl,-z,relro -Wl,-z,now", "-fPIE -pie");
+    assert_eq!(
+        relro_readings(&driver, work.dir()),
+        [
+            reading("relro", "on", "full"),
+            reading("relro-shared-object", "on", "full"),
+            reading("relro-no-pie", "on", "full"),
+        ]
+    );
+}
+
+#[test]
 fn the_driver_is_not_handed_the_operators_tmpdir() {
     if !can_run("that TMPDIR is cleared from the driver's environment") {
         return;

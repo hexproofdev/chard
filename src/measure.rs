@@ -454,7 +454,7 @@ impl Driver<'_> {
 
         let source = self.workdir.join(probe.source_name);
         let suffix = match probe.link_mode {
-            probe::LinkMode::Executable => String::new(),
+            probe::LinkMode::ExecutableNoPie | probe::LinkMode::Executable => String::new(),
             probe::LinkMode::SharedObject | probe::LinkMode::SharedObjectAsCompiled => {
                 ".so".to_owned()
             }
@@ -1870,6 +1870,26 @@ pub fn run_check(
         facts.record(artifact_fact(bare, driver.workdir));
         if check.channel() == Channel::Macro {
             facts.record(dump_fact(bare));
+        }
+        // A driver that does not know the output kind's own word, where no word of the
+        // profile was refused: the probe could not be built on this driver, which is chard's
+        // limit, not the profile's, and is withheld as `pie`'s triple withholds there.
+        if withheld.refusal.is_none()
+            && let Some(line) = output_kind_rejection(probe, bare)
+        {
+            observation.verdict = report::gating_rule::UNMEASURED.verdict();
+            observation.gating = Some(report::Gating {
+                rule: report::gating_rule::UNMEASURED,
+                arch: None,
+                libc: None,
+                needs_vm: check.gate.needs_vm,
+                reason: format!(
+                    "{} is measured on an executable linked -no-pie, and this driver does not \
+                     know -no-pie, so no build of the probe could be made. The driver said: \
+                     {line}",
+                    check.flag
+                ),
+            });
         }
         observation.build_rejection = withheld.refusal.map(|refusal| refusal.sentence);
         observation.build.clone_from(&bare.build);
@@ -3592,6 +3612,18 @@ fn scaffolding_limitation(
             check.flag
         ),
     })
+}
+
+/// The line of a failed measured build saying the driver does not know a word chard's own
+/// output kind adds (`-no-pie`), where the probe's link mode adds one. Every arm carries the
+/// word, so no arm builds either: the probe is unmeasured on this driver, not `build-failed`.
+fn output_kind_rejection(probe: &Probe, measured: &Variant) -> Option<String> {
+    if probe.link_mode != probe::LinkMode::ExecutableNoPie {
+        return None;
+    }
+    let build = measured.build.as_ref().filter(|b| !b.succeeded())?;
+    control_flag_rejection(build, &probe.link_mode.extra_flags(&[]))
+        .filter(|line| !rejection_is_a_refusal(line))
 }
 
 /// The gating a compiler's own "I do not know that flag" may substitute for a `probe-invalid`.
@@ -11104,9 +11136,11 @@ mod tests {
         let mut kept = unmarked.clone();
         kept.needed = vec!["libm.so.6".to_owned(), "libc.so.6".to_owned()];
         let corpus: usize = probe::CORPUS.iter().map(|p| p.checks.len()).sum();
+        // `relro-no-pie` whatever it read: its question is a non-PIE executable
+        // (`report::link_kind_limitation`), and this artifact classifies as a shared object.
         for (facts, expected) in [
-            (&unmarked, &["pie", "as-needed"][..]),
-            (&kept, &["pie"][..]),
+            (&unmarked, &["pie", "as-needed", "relro-no-pie"][..]),
+            (&kept, &["pie", "relro-no-pie"][..]),
         ] {
             let mut fed = 0;
             let reached: Vec<&str> = probe::CORPUS

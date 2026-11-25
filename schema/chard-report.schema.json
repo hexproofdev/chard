@@ -3373,6 +3373,8 @@
                 "plt-bypassed",
                 "relative-relocs",
                 "relro",
+                "relro-no-pie",
+                "relro-shared-object",
                 "ret-protector-emitted",
                 "rpath-absent",
                 "rwx-segment-absent",

@@ -1701,6 +1701,8 @@ pub fn table() -> &'static [Entry] {
     &[
         ("pie", pie),
         ("relro", relro),
+        ("relro-shared-object", relro),
+        ("relro-no-pie", relro),
         ("noexecstack", noexecstack),
         ("rwx-segment-absent", rwx_segment),
         ("separate-code", separate_code),

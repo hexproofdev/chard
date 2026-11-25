@@ -1744,9 +1744,10 @@ pub mod gating_rule {
         arms: &[Arm::Measured],
         evidence: Evidence::ArtifactType,
     };
-    /// The probe asked the driver for an executable and the measured artifact classifies
-    /// as a shared object, and the check reads that classification. See
-    /// [`super::link_mode_limitation`].
+    /// The probe asked the driver for one output kind and the measured artifact classifies
+    /// as another: an executable read as a shared object by a check that reads that
+    /// classification, or any artifact of another kind under a check whose question is one
+    /// kind of link. See [`super::link_mode_limitation`].
     pub const LINK_MODE_CONTRADICTED: Rule = Rule {
         id: "artifact-contradicts-link-mode",
         premise: InstrumentLimitation,
@@ -3880,6 +3881,16 @@ const ARTIFACT_PRECONDITIONS: &[ArtifactPrecondition] = &[
                 writable data and a static link has none to protect",
     },
     ArtifactPrecondition {
+        check: "relro-shared-object",
+        holds: |elf| elf.has_dynamic,
+        needs: "a dynamic section, as `relro` does",
+    },
+    ArtifactPrecondition {
+        check: "relro-no-pie",
+        holds: |elf| elf.has_dynamic,
+        needs: "a dynamic section, as `relro` does",
+    },
+    ArtifactPrecondition {
         check: "nodlopen",
         holds: |elf| elf.shared_object == Some(true),
         needs: "a shared object, since DF_1_NOOPEN asks the loader to refuse dlopen of \
@@ -4034,6 +4045,9 @@ pub fn link_mode_limitation(
     read: &std::collections::BTreeSet<crate::predicate::ElfField>,
 ) -> Option<Gating> {
     let elf = elf?;
+    if let Some(gating) = link_kind_limitation(check, elf) {
+        return Some(gating);
+    }
     if link_mode != crate::probe::LinkMode::Executable || elf.shared_object != Some(true) {
         return None;
     }
@@ -4058,6 +4072,62 @@ pub fn link_mode_limitation(
             elf.elf_type,
             check.observable,
             rested_on.join(", ")
+        ),
+    })
+}
+
+/// A check whose question is one kind of link: a reading over an artifact of another kind
+/// answers a different question, whatever it found.
+struct LinkKindQuestion {
+    check: &'static str,
+    /// Whether the artifact is that kind of link.
+    is_kind: fn(&ElfFacts) -> bool,
+    /// The kind, phrased to follow "asked the driver for".
+    kind: &'static str,
+}
+
+/// The checks whose question is one kind of link.
+const LINK_KIND_QUESTIONS: &[LinkKindQuestion] = &[
+    LinkKindQuestion {
+        check: "relro-shared-object",
+        is_kind: |elf| elf.shared_object == Some(true),
+        kind: "a shared object",
+    },
+    LinkKindQuestion {
+        check: "relro-no-pie",
+        is_kind: |elf| {
+            elf.pie == Some(false)
+                && elf.static_pie == Some(false)
+                && elf.shared_object == Some(false)
+        },
+        kind: "an executable linked -no-pie",
+    },
+];
+
+/// `indeterminate` when a check whose question is one kind of link
+/// ([`LINK_KIND_QUESTIONS`]) read an artifact of another kind: a driver that ignored the
+/// output kind's word, or a spelling of another kind the probe's link mode does not drop.
+fn link_kind_limitation(check: &Check, elf: &ElfFacts) -> Option<Gating> {
+    let question = LINK_KIND_QUESTIONS.iter().find(|q| q.check == check.id)?;
+    if (question.is_kind)(elf) {
+        return None;
+    }
+    let kind = question.kind;
+    let word = |v: Option<bool>| v.map_or("unknown", |b| if b { "true" } else { "false" });
+    Some(Gating {
+        rule: gating_rule::LINK_MODE_CONTRADICTED,
+        arch: None,
+        libc: None,
+        needs_vm: false,
+        reason: format!(
+            "this probe asked the driver for {kind} and its artifact classifies otherwise \
+             ({}, pie={}, static_pie={}, shared_object={}), so the reading of {} is withheld \
+             as unmeasured",
+            elf.elf_type,
+            word(elf.pie),
+            word(elf.static_pie),
+            word(elf.shared_object),
+            check.observable
         ),
     })
 }
@@ -36270,6 +36340,49 @@ mod tests {
             }
         }
         assert_eq!(fed, 3 * 2 * 11 * 3 * 4);
+    }
+
+    /// The two link-kind questions are withheld over an artifact of another kind, and only
+    /// there, whatever the reading found.
+    #[test]
+    fn a_link_kind_question_over_another_kind_of_link_is_withheld() {
+        let shaped = |pie: Option<bool>, shared: bool| {
+            let mut elf = elf_of_machine("x86_64");
+            elf.pie = pie;
+            elf.static_pie = Some(false);
+            elf.shared_object = Some(shared);
+            elf
+        };
+        let withheld = |id: &str, elf: &ElfFacts| {
+            let check = corpus_check_by_id(id).expect("in the corpus");
+            link_kind_limitation(check, elf).map(|g| g.rule)
+        };
+        let contradicted = Some(gating_rule::LINK_MODE_CONTRADICTED);
+        assert_eq!(
+            withheld("relro-shared-object", &shaped(Some(false), true)),
+            None
+        );
+        assert_eq!(
+            withheld("relro-shared-object", &shaped(Some(true), false)),
+            contradicted
+        );
+        assert_eq!(
+            withheld("relro-shared-object", &shaped(Some(false), false)),
+            contradicted
+        );
+        assert_eq!(withheld("relro-no-pie", &shaped(Some(false), false)), None);
+        assert_eq!(
+            withheld("relro-no-pie", &shaped(Some(true), false)),
+            contradicted
+        );
+        assert_eq!(
+            withheld("relro-no-pie", &shaped(Some(false), true)),
+            contradicted
+        );
+        assert_eq!(withheld("relro-no-pie", &shaped(None, false)), contradicted);
+        // The default executable's check asks for no kind of link.
+        assert_eq!(withheld("relro", &shaped(Some(true), false)), None);
+        assert_eq!(withheld("relro", &shaped(Some(false), true)), None);
     }
 
     /// The artifact preconditions at their edges. `--as-needed`'s row is keyed on a

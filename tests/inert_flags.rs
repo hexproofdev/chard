@@ -337,6 +337,22 @@ const INERT_FORMS: &[InertForm] = &[
         inert_because: "-z lazy withholds BIND_NOW, so the segment is present and the \
                         recommended level is not reached",
     },
+    InertForm {
+        check: "relro-shared-object",
+        probe: "shared-object-defaults",
+        flags: "-Wl,-z,relro -Wl,-z,lazy",
+        expected: &["partial", "not-applicable"],
+        applies: Applies::ElfArtifact,
+        inert_because: "-z lazy withholds BIND_NOW, as for `relro`",
+    },
+    InertForm {
+        check: "relro-no-pie",
+        probe: "no-pie-defaults",
+        flags: "-Wl,-z,relro -Wl,-z,lazy",
+        expected: &["partial", "not-applicable"],
+        applies: Applies::ElfArtifact,
+        inert_because: "-z lazy withholds BIND_NOW, as for `relro`",
+    },
     // Not required by the corpus invariant: `separate-code` grades nothing and neither arm
     // carries -O2.
     InertForm {

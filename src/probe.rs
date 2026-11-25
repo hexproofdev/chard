@@ -172,6 +172,9 @@ pub enum LinkMode {
     /// A shared object linked from code compiled exactly as the flags ask: `-shared` is
     /// added and no position-independence choice is made or dropped.
     SharedObjectAsCompiled,
+    /// An executable linked `-no-pie`, whatever the toolchain's default, with the code
+    /// compiled as the flags ask: a toolchain can harden the PIE link alone.
+    ExecutableNoPie,
 }
 
 impl LinkMode {
@@ -182,6 +185,7 @@ impl LinkMode {
             Self::Executable => Vec::new(),
             Self::Object => vec!["-c"],
             Self::SharedObjectAsCompiled | Self::SharedObject => vec!["-shared"],
+            Self::ExecutableNoPie => vec!["-no-pie"],
         };
         out.extend(self.compile_flags(already));
         out
@@ -289,6 +293,11 @@ impl LinkMode {
             Self::SharedObjectAsCompiled => {
                 matches!(flag, "-pie" | "-no-pie") || self.joined_linker_arg_conflicts(flag)
             }
+            // The link's kind is the subject and the compile is the profile's, as above.
+            Self::ExecutableNoPie => {
+                matches!(flag, "-pie" | "-no-pie" | "-static-pie" | "-shared")
+                    || self.joined_linker_arg_conflicts(flag)
+            }
         }
     }
 
@@ -301,14 +310,15 @@ impl LinkMode {
     }
 
     /// Whether a token the driver passes straight to the linker contradicts this output
-    /// kind. Only the shared-object modes have one: `-pie` and `-no-pie` cannot share a
-    /// link with `-shared`, as their driver spellings cannot in [`Self::conflicts_with`].
+    /// kind: `-pie` and `-no-pie` cannot share a link with `-shared`, and `-pie` undoes
+    /// `-no-pie`, as their driver spellings do in [`Self::conflicts_with`].
     fn linker_arg_conflicts(self, arg: &str) -> bool {
         match self {
             Self::Executable | Self::Object => false,
             Self::SharedObject | Self::SharedObjectAsCompiled => {
                 matches!(arg, "-pie" | "-no-pie")
             }
+            Self::ExecutableNoPie => matches!(arg, "-pie" | "--pic-executable" | "-shared"),
         }
     }
 
@@ -1481,10 +1491,13 @@ impl Probe {
         !self.source.is_empty() || self.checks.iter().any(|c| c.channel().needs_build())
     }
 
-    /// A shared object is never executed, whatever its checks declare.
+    /// Only an executable is executed: a shared object or an object never is, whatever its
+    /// checks declare.
     pub fn needs_run(&self) -> bool {
-        self.link_mode == LinkMode::Executable
-            && self.checks.iter().any(|c| c.channel().needs_run())
+        matches!(
+            self.link_mode,
+            LinkMode::Executable | LinkMode::ExecutableNoPie
+        ) && self.checks.iter().any(|c| c.channel().needs_run())
     }
 
     /// Whether the probe's source writes the `.chard.report` self-report into its
@@ -2074,7 +2087,10 @@ pub const CORPUS: &[Probe] = &[
                 // Where the lazy-binding table lies, measured by a program that writes its own
                 // DT_PLTGOT slots back under a fault guard, before and after its first PLT
                 // calls.
-                notes: "With PT_GNU_RELRO and no BIND_NOW the level is `partial`.",
+                // A toolchain can tie `-z now` to the PIE link alone (Ubuntu's gcc passes it in
+                // `LD_PIE_SPEC`), so a shared object or a `-no-pie` executable from the same
+                // compiler can read lower: `relro-shared-object` and `relro-no-pie` read them.
+                notes: "Read on the executable the driver links by default; with PT_GNU_RELRO and no BIND_NOW the level is `partial`.",
             },
             Check {
                 id: "noexecstack",
@@ -2482,6 +2498,32 @@ pub const CORPUS: &[Probe] = &[
                 notes: "Measured on a shared object.",
             },
             Check {
+                id: "relro-shared-object",
+                flag: "-Wl,-z,relro -Wl,-z,now (shared object)",
+                decoder: Decoder::ElfStatic(elf_static::relro),
+                polarity: Polarity::Harden,
+                observable: "PT_GNU_RELRO, plus DT_BIND_NOW / DF_BIND_NOW / DF_1_NOW for full, \
+                             on a shared object",
+                levels: RELRO_LEVELS,
+                confidence: Confidence::High,
+                positive: &["-Wl,-z,relro", "-Wl,-z,now"],
+                negative: &["-Wl,-z,norelro"],
+                defects: &["got-overwrite"],
+                observes: Observes::Protection,
+                corroborates: None,
+                regime: Regime::NotOwed(Specific {
+                    reason: "PT_GNU_RELRO and the now-binding tags are written by the linker under -z relro and -z now.",
+                    profiles: PROFILES_WITH_FLAGS,
+                    toolchains: GCC_AND_CLANG,
+                }),
+                measures_toolchain_default: false,
+                references: &[GUIDE],
+                gate: PORTABLE,
+                // Ubuntu's gcc passes `-z now` with `-pie` alone, so the default executable
+                // reads `full` where this link reads `partial` (Launchpad 2078989).
+                notes: "Read on a shared object linked with `-shared -fPIC`.",
+            },
+            Check {
                 id: "textrel-absent",
                 flag: "-fPIC (no text relocations)",
                 decoder: Decoder::ElfStatic(elf_static::textrel),
@@ -2515,6 +2557,43 @@ pub const CORPUS: &[Probe] = &[
                 notes: "A text relocation forces the loader to make executable pages writable to apply it.",
             },
         ],
+    },
+    Probe {
+        id: "no-pie-defaults",
+        title: "Linker defaults on an executable linked -no-pie",
+        lang: Lang::C,
+        link_mode: LinkMode::ExecutableNoPie,
+        source_name: "no_pie_link.c",
+        source: include_str!("../probes/no_pie_link.c"),
+        link_libs: &[],
+        aux_libs: &[],
+        run_environment: &[],
+        checks: &[Check {
+            id: "relro-no-pie",
+            flag: "-Wl,-z,relro -Wl,-z,now (-no-pie executable)",
+            decoder: Decoder::ElfStatic(elf_static::relro),
+            polarity: Polarity::Harden,
+            observable: "PT_GNU_RELRO, plus DT_BIND_NOW / DF_BIND_NOW / DF_1_NOW for full, \
+                         on an executable linked -no-pie",
+            levels: RELRO_LEVELS,
+            confidence: Confidence::High,
+            positive: &["-Wl,-z,relro", "-Wl,-z,now"],
+            negative: &["-Wl,-z,norelro"],
+            defects: &["got-overwrite"],
+            observes: Observes::Protection,
+            corroborates: None,
+            regime: Regime::NotOwed(Specific {
+                reason: "PT_GNU_RELRO and the now-binding tags are written by the linker under -z relro and -z now.",
+                profiles: PROFILES_WITH_FLAGS,
+                toolchains: GCC_AND_CLANG,
+            }),
+            measures_toolchain_default: false,
+            references: &[GUIDE],
+            // Portable. A driver that does not know `-no-pie` (gcc before 6) builds nothing,
+            // and `probe-unmeasured` withholds the check there (`measure::run_check`).
+            gate: PORTABLE,
+            notes: "Read on an executable linked `-no-pie`.",
+        }],
     },
     Probe {
         id: "pic-shared-link",
@@ -6963,8 +7042,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_corpus_is_the_size_it_is_published_as() {
-        const PROBES: usize = 54;
-        const CHECKS: usize = 76;
+        const PROBES: usize = 55;
+        const CHECKS: usize = 78;
 
         let manual: usize = CORPUS.iter().map(|p| p.checks.len()).sum();
         assert_eq!(
@@ -7327,6 +7406,43 @@ pub(crate) mod tests {
         assert!(!LinkMode::Executable.conflicts_with("-Wl,-z,now"));
         assert!(LinkMode::SharedObject.conflicts_with("-pie"));
         assert!(!LinkMode::SharedObject.conflicts_with("-Wl,-z,now"));
+    }
+
+    /// A `-no-pie` link keeps the profile's compile, `-fPIE` included, and its linker
+    /// hardening, and drops every word that would make the link another kind, in each
+    /// spelling the driver hands the linker.
+    #[test]
+    fn a_no_pie_link_drops_the_words_of_another_output_kind_and_keeps_the_rest() {
+        let strings = |flags: &[&str]| flags.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+        let mode = LinkMode::ExecutableNoPie;
+        let (kept, dropped) = mode.partition_flags(&strings(&[
+            "-O2",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,relro",
+            "-Wl,-pie",
+            "-Xlinker",
+            "-pie",
+            "-static-pie",
+            "-shared",
+            "-Wl,-z,now",
+        ]));
+        assert_eq!(
+            (kept, dropped),
+            (
+                strings(&["-O2", "-fPIE", "-Wl,-z,relro", "-Wl,-z,now"]),
+                strings(&[
+                    "-pie",
+                    "-Wl,-pie",
+                    "-Xlinker",
+                    "-pie",
+                    "-static-pie",
+                    "-shared"
+                ]),
+            )
+        );
+        assert_eq!(mode.extra_flags(&strings(&["-fPIE"])), ["-no-pie"]);
+        assert_eq!(mode.compile_flags(&[]), Vec::<&str>::new());
     }
 
     /// An option and the word the driver takes with it are one unit under an object build,
