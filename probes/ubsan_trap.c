@@ -14,9 +14,14 @@ const char chard_ubsan_trap_feature = 1;
 #endif
 #endif
 
-#if defined(__clang__)
+/* Clang's nullability qualifier, where the compiler has it: clang before 3.7 rejects
+ * _Nonnull, and gcc has no such qualifier. */
+#if defined(__has_feature)
+#if __has_feature(nullability)
 #define CHARD_UBSAN_TRAP_NONNULL _Nonnull
-#else
+#endif
+#endif
+#ifndef CHARD_UBSAN_TRAP_NONNULL
 #define CHARD_UBSAN_TRAP_NONNULL
 #endif
 

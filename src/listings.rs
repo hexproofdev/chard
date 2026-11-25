@@ -1353,7 +1353,7 @@ mod tests {
         for found in standing {
             assert_eq!(found.map(|r| r.0), Ok(GateReplay::Agrees));
         }
-        assert!(crate::measure::branches_on_macros("ubsan-trap"));
+        assert!(crate::measure::branches_on_macros("trapv"));
         let plain = CORPUS
             .iter()
             .find(|p| p.checks.iter().any(|c| c.id == "cet-marked"))

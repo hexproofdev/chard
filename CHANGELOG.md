@@ -15,6 +15,17 @@ or open: adding a value to a closed one raises `chard_schema`, and an open one, 
 the known values and any string, may gain one. Removing or renaming a key or a value, or changing
 a value's type or meaning, raises `chard_schema`. The CLI's contract states this rule (`chard --help`).
 
+## 0.2.1
+
+`chard_schema` stays `2`. What a pipeline that ran chard 0.2.0 changes:
+
+1. Under clang 3.4, expect `ubsan-trap-mode` to read `unsupported` under
+   `flag-unknown-to-driver` where 0.2.0 read `build-failed`: the probe uses `_Nonnull` only
+   where the compiler has it, and that clang does not know `-fsanitize-trap=undefined`. A
+   profile that defines or undefines `__clang__` gets a measured reading of the check, where
+   0.2.0 read `build-failed` under gcc for `-D__clang__` and otherwise withheld it under
+   `macro-supplied-by-profile`.
+
 ## 0.2.0
 
 What a pipeline that ran chard 0.1.0 changes:

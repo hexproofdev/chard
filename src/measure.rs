@@ -630,7 +630,6 @@ const PROBE_MACRO_BRANCHES: &[(&str, &[&str])] = &[
     ("ub-null-check", &["__OPTIMIZE__"]),
     ("ub-signed-overflow", &["__OPTIMIZE__", "__clang__"]),
     ("ub-strict-aliasing", &["__OPTIMIZE__", "__clang__"]),
-    ("ubsan-trap", &["__clang__"]),
     ("zero-call-used-regs", &["__CET__"]),
 ];
 
@@ -5627,8 +5626,8 @@ mod tests {
         );
         assert_eq!(
             derived.len(),
-            11,
-            "the ten C probes a grep for the three names finds, and the C++ one"
+            10,
+            "the nine C probes a grep for the three names finds, and the C++ one"
         );
         for (id, _) in &declared {
             assert!(

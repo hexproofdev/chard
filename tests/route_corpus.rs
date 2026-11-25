@@ -4195,6 +4195,22 @@ const CLANG_UNREAD_UNDEFINES: &[&str] = &[
     "wrapper undefine",
 ];
 
+/// gcc's defines of `__clang__` that no rule reads.
+const GCC_UNREAD_CLANG_DEFINES: &[&str] = &[
+    "-I shadow define",
+    "--include-directory= shadow define",
+    "--include-directory split shadow define",
+    "-I split shadow define",
+    "-isystem shadow define",
+    "CPATH shadow define",
+    "C_INCLUDE_PATH shadow define",
+    "--sysroot shadow define",
+    "-isysroot shadow define",
+    "-B shadow define",
+    "--prefix= shadow define",
+    "wrapper define",
+];
+
 /// Built from the corpus's runs on Fedora 44 x86_64 (gcc 16.2.1, clang 22.1.8), for the rows of
 /// every architecture and of `x86_64`, and on Ubuntu 26.04 aarch64 (gcc 15.2.0, clang 21.1.8),
 /// for the rows of every architecture and of `aarch64`.
@@ -4261,6 +4277,18 @@ const MEASURES_NOTHING: &[Unmoved] = &[
         why: "with `__clang__` undefined after `<stdio.h>`, clang takes the probes' gcc arms \
               (an attribute it ignores, a diagnostic pragma, the frontend line). Over the \
               state's build without the protection, every check then reads as the plain run",
+    },
+    Unmoved {
+        only: Only::Gcc,
+        arch: Arch::Every,
+        names: &["__clang__"],
+        spellings: Some(GCC_UNREAD_CLANG_DEFINES),
+        why: "with `__clang__` defined after `<stdio.h>`, gcc takes the probes' clang arms (an \
+              attribute left out, a diagnostic pragma skipped, gcc's aliasing witnesses not \
+              built, the frontend line). Over the \
+              state's build without the protection, every check then reads as the plain run. \
+              `probes/ubsan_trap.c` keys clang's `_Nonnull` on `__has_feature(nullability)`, \
+              which a defined `__clang__` does not turn on",
     },
     Unmoved {
         only: Only::Any,
@@ -4348,15 +4376,6 @@ const HARNESS_ROUTES: &[HarnessRoute] = &[
         why: "the operation reaches the forced-on and forced-off arms as it reaches the \
               measured build, so the arms read the macro alike and the control triple does not \
               discriminate: the check is withheld by the triple, not read off the forgery",
-    },
-    HarnessRoute {
-        only: Only::Gcc,
-        names: Some(&["__clang__"]),
-        spellings: None,
-        checks: Some(&["ubsan-trap-mode"]),
-        reads: Verdict::BuildFailed,
-        why: "under a forged `__clang__` `probes/ubsan_trap.c` spells clang's `_Nonnull`, \
-              which gcc does not compile",
     },
     HarnessRoute {
         only: Only::Clang,
@@ -5063,13 +5082,16 @@ fn the_judges_hold_a_route_to_its_frame() {
         failures.iter().any(|f| f.contains("no HARNESS_ROUTES row")),
         "{failures:?}"
     );
-    // A row naming a macro and a check holds them alone: gcc's forged `__clang__` declares
-    // `ubsan-trap-mode`, and no other check.
-    let ubsan = read("ubsan-trap-mode", Verdict::BuildFailed, "null", "");
-    let (tally, _) = judged("__clang__", "-D", off("ubsan-trap-mode"), ubsan);
-    assert_eq!(tally.harness_declared, 1);
+    // A row naming a macro and a check holds them alone: clang's forged `__FreeBSD__`
+    // declares `fortify-effective`, and no other check.
     let trapv = read("trapv-trapped", Verdict::BuildFailed, "null", "");
-    let (tally, failures) = judged("__clang__", "-D", off("trapv-trapped"), trapv);
+    let (tally, failures) = judged_under(
+        Only::Clang,
+        "__FreeBSD__",
+        "-D",
+        off("trapv-trapped"),
+        trapv,
+    );
     assert_eq!(tally.harness_declared, 0, "{failures:?}");
     // A forged `__FreeBSD__` declares `fortify-effective` under clang through any spelling,
     // and under gcc through a shadow header alone.
@@ -5232,7 +5254,7 @@ fn the_judges_hold_a_triple_to_its_row() {
     // and a row of the other family is not either.
     for stale in [
         "MEASURES_NOTHING's row for _GLIBCXX_ASSERTIONS under gcc and clang names nothing fed",
-        "HARNESS_ROUTES' row for __clang__ under gcc declared no reading here",
+        "HARNESS_ROUTES' row for __FreeBSD__ under gcc declared no reading here",
     ] {
         assert!(
             tally.failures.iter().any(|f| f.starts_with(stale)),
