@@ -130,7 +130,7 @@
         "expected": {
           "type": "integer",
           "minimum": 0,
-          "description": "Readings the report owes for the check: the measured build of every observation that reached its decoder, every control arm with an outcome, and any site that publishes a `decoded`. Always `replayed` plus the length of `not_replayable`."
+          "description": "Readings the report owes for the check: the measured build of every observation that reached its decoder, every control arm with an outcome, and any site that publishes a `decoded`. `controls.forced_negative` is not counted: it publishes no `decoded`. Always `replayed` plus the length of `not_replayable`."
         },
         "replayed": {
           "type": "integer",

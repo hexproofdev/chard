@@ -638,7 +638,7 @@ pub(crate) fn fortify_headers_reading<O: SlotObservation>(
 
 /// Decide the `-ftrivial-auto-var-init=zero` requirement from its two sub-verdicts: is
 /// initialization active at all, and is the fill the pattern byte.
-fn zero_init_decision(
+pub(crate) fn zero_init_decision(
     active: Option<Verdict>,
     pattern: Option<Verdict>,
 ) -> (bool, Option<Verdict>) {

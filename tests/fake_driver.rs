@@ -13003,10 +13003,15 @@ exec "$REAL" "$@""#,
     assert_eq!(cell["controls"]["negative"]["outcome"], "absent", "{cell}");
 }
 
+/// A wrapper that zeroes the union whatever the line says forces the flag: its negative control
+/// shows the zeroed bytes, the compiler behind it does not under the same flags, and the cell
+/// reads the measured build beside the arm the wrapper built. Its `-###` listing is the
+/// compiler's own, which shows no word set after the arm's, so the arm carries no record.
 #[test]
-fn a_toolchain_that_zeroes_the_union_under_bare_is_withheld_by_the_negative_control() {
-    if !can_run("that zero-init-padding-bits withholds a union a clean profile's toolchain zeroes")
-    {
+fn a_wrapper_that_zeroes_the_union_under_bare_reads_on_as_forced() {
+    if !can_run(
+        "that zero-init-padding-bits reads a union a clean profile's wrapper zeroes as forced",
+    ) {
         return;
     }
     let work = common::Work::new("fakedriver", "zipb-clean");
@@ -13034,12 +13039,9 @@ exec "$REAL" "$@""#,
     ) else {
         return;
     };
-    assert_eq!(cell["verdict"], "probe-invalid", "{cell}");
-    assert_eq!(
-        cell["controls"]["withheld_because"], "negative-also-shows",
-        "{cell}"
-    );
-    for arm in ["positive", "negative"] {
+    assert_eq!(cell["verdict"], "on", "{cell}");
+    assert_eq!(cell["controls"]["discriminating"], true, "{cell}");
+    for arm in ["positive", "negative", "forced_negative"] {
         for key in ["overridden", "overridden_unread"] {
             assert!(cell["controls"][arm][key].is_null(), "{arm} {key}: {cell}");
         }
@@ -13048,12 +13050,194 @@ exec "$REAL" "$@""#,
         cell["controls"]["regime_negative"].is_null(),
         "a clean profile owes no arm: {cell}"
     );
-    assert_eq!(cell["controls"]["negative"]["outcome"], "present", "{cell}");
+    assert_eq!(cell["controls"]["positive"]["outcome"], "present", "{cell}");
+    assert_eq!(cell["controls"]["negative"]["outcome"], "absent", "{cell}");
+    let forced = &cell["controls"]["forced_negative"];
+    assert_eq!(forced["outcome"], "present", "{cell}");
+    assert_eq!(
+        forced["flags"], cell["controls"]["negative"]["flags"],
+        "{cell}"
+    );
+    assert_ne!(
+        forced["build"]["argv"][0], cell["controls"]["negative"]["build"]["argv"][0],
+        "the wrapper built the forced arm and the compiler behind it the negative: {cell}"
+    );
 }
 
+/// The `*self_spec` of the specs file Wolfi's `gcc` hands gcc 16 on x86_64, as
+/// `openssf-compiler-options` 20250904-r12 ships it in `openssf.spec`. Every word of it comes
+/// after the command line's.
+const WOLFI_SELF_SPEC: &str = r"*self_spec:
++ %{!O:%{!O1:%{!O2:%{!O3:%{!O0:%{!Os:%{!Ofast:%{!Og:%{!Oz:-O2}}}}}}}}} \
+  -fhardened \
+  -fzero-init-padding-bits=all \
+  -Wno-error=hardened \
+  -Wno-hardened \
+  %{!fdelete-null-pointer-checks:-fno-delete-null-pointer-checks} \
+  -fno-strict-overflow \
+  -fno-strict-aliasing \
+  %{!fomit-frame-pointer:-fno-omit-frame-pointer} \
+  -mno-omit-leaf-frame-pointer
+
+";
+
+/// Wolfi's `gcc` is a script that runs the compiler behind it with `-specs openssf.spec`, and
+/// chard 0.2.0 withheld four cells of its gcc 16.2.0 in each of the three profiles: the
+/// negative control of each showed the observable, three under a word the spec set after the
+/// control's and `stack-clash-guard-page` under `-fhardened`. With the spec's `*self_spec` and
+/// a wrapper of the same shape over the host's gcc, each cell reads `on` in each profile: the
+/// compiler behind the wrapper builds a triple that discriminates, and `forced_negative` is the
+/// control as the wrapper built it. The rows are the cells of that report: the check, its
+/// probe, its negative control, and the word the spec set after it. Needs gcc 15 or later on
+/// x86_64, the spec's own bounds; elsewhere the gap is announced.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the four cells of the report, the plain run and the loop over three profiles"
+)]
 #[test]
-fn a_specs_file_that_appends_after_an_arm_is_named_on_the_withheld_triple() {
-    if !can_run("that a withheld triple names the word a specs file put after its control's") {
+fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_them() {
+    if !can_run("that a protection a gcc wrapper's specs file forces reads on") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "wolfi-forced");
+    let spec = work.dir().join("openssf.spec");
+    std::fs::write(&spec, WOLFI_SELF_SPEC).expect("the specs file");
+    let driver = fake_driver(
+        work.dir(),
+        &format!(r#"exec "$REAL" -specs '{}' "$@""#, spec.display()),
+    );
+    let cells: [(&str, &str, &[&str], Option<&str>); 4] = [
+        (
+            "no-strict-overflow",
+            "ub-signed-overflow",
+            &["-O2", "-fstrict-overflow"],
+            Some("-fno-strict-overflow"),
+        ),
+        (
+            "no-strict-aliasing",
+            "ub-strict-aliasing",
+            &["-O2", "-fstrict-aliasing"],
+            Some("-fno-strict-aliasing"),
+        ),
+        (
+            "zero-init-padding-bits",
+            "zero-init-padding",
+            &["-fzero-init-padding-bits=standard"],
+            Some("-fzero-init-padding-bits=all"),
+        ),
+        (
+            "stack-clash-guard-page",
+            "stack-clash",
+            &["-O2", "-fno-stack-clash-protection"],
+            None,
+        ),
+    ];
+    let probes: Vec<&str> = cells
+        .iter()
+        .flat_map(|(_, probe, _, _)| ["--probe", probe])
+        .collect();
+    let run = |name: &str, driver: &Path, profile: &str| {
+        let dir = work.dir().join(name);
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let mut args = vec!["--profile", profile];
+        args.extend(&probes);
+        let report = measure(driver, &dir, &args);
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        report
+    };
+
+    let plain = run("plain", Path::new(&real_cc()), "bare");
+    if gcc_major(&plain).is_none_or(|major| major < 15) || !targets_x86_64(&plain) {
+        common::capability_gap(
+            "Wolfi's gcc specs file forcing four protections",
+            "the host's cc is not gcc 15 or later on x86_64, which the spec's words need",
+        );
+        return;
+    }
+    for (check, ..) in cells {
+        let controls = &observation(&plain, check)["controls"];
+        assert_eq!(controls["discriminating"], true, "{check}: {controls}");
+        assert!(controls["forced_negative"].is_null(), "{check}: {controls}");
+    }
+
+    let mut read = 0;
+    for profile in ["bare", "bare-optimized", "openssf-tldr"] {
+        let report = run(profile, &driver, profile);
+        for (check, _, negative, by) in cells {
+            let cell = observation(&report, check);
+            let at = format!("{profile} {check}");
+            assert_eq!(cell["verdict"], "on", "{at}: {cell}");
+            let controls = &cell["controls"];
+            assert_eq!(controls["discriminating"], true, "{at}: {controls}");
+            assert!(controls["withheld_because"].is_null(), "{at}: {controls}");
+            assert_eq!(
+                controls["positive"]["outcome"], "present",
+                "{at}: {controls}"
+            );
+            assert_eq!(
+                controls["negative"]["outcome"], "absent",
+                "{at}: {controls}"
+            );
+            assert_eq!(
+                controls["negative"]["flags"],
+                serde_json::json!(negative),
+                "{at}: {controls}"
+            );
+            let forced = &controls["forced_negative"];
+            assert_eq!(forced["outcome"], "present", "{at}: {controls}");
+            assert_eq!(
+                forced["flags"],
+                serde_json::json!(negative),
+                "{at}: {controls}"
+            );
+            assert_eq!(
+                forced["overridden"]["by"],
+                by.map_or(Value::Null, Value::from),
+                "{at}: {controls}"
+            );
+            assert!(forced["overridden_unread"].is_null(), "{at}: {controls}");
+            // The wrapper built the forced arm, and one other driver every arm of the triple.
+            let built = |arm: &str| controls[arm]["build"]["argv"][0].clone();
+            let by_wrapper = |arm: &str| built(arm).as_str().is_some_and(|p| p.ends_with("fakecc"));
+            assert!(by_wrapper("forced_negative"), "{at}: {controls}");
+            assert!(!by_wrapper("negative"), "{at}: {controls}");
+            assert_eq!(built("positive"), built("negative"), "{at}: {controls}");
+            let regime = &controls["regime_negative"];
+            if !regime.is_null() {
+                assert_eq!(regime["outcome"], "absent", "{at}: {controls}");
+                assert_eq!(
+                    built("regime_negative"),
+                    built("negative"),
+                    "{at}: {controls}"
+                );
+            }
+            for arm in ["positive", "negative"] {
+                for key in ["overridden", "overridden_unread"] {
+                    assert!(controls[arm][key].is_null(), "{at} {arm}: {controls}");
+                }
+            }
+            read += 1;
+        }
+    }
+    assert_eq!(read, 12, "four cells in each of three profiles were read");
+}
+
+/// A word set after a negative control's is named on the arm that shows it, and what the
+/// cell reads turns on the driver behind the named one. Where the compiler behind a wrapper
+/// builds a control that does not show the observable (`appended`, `appended-argv`), the
+/// wrapper forces it: the cell reads `on` and the record is on `forced_negative`. Where no
+/// driver behind turns it off, the triple withholds as it did, with the record on `negative`:
+/// the listing cannot be had (`unlisted`), the driver it names sets the word too, as a compiler
+/// with the specs compiled in would (`behind-appends`), or that driver is another compiler by
+/// its `--version` (`behind-other`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the five wrappers, the plain run they are read against and the one loop over them"
+)]
+#[test]
+fn a_specs_file_that_appends_after_an_arm_is_named_on_the_arm_that_shows_it() {
+    if !can_run("that a triple names the word a specs file put after its control's") {
         return;
     }
     let work = common::Work::new("fakedriver", "self-spec-appends");
@@ -13067,6 +13251,33 @@ esac
 {through_spec}"#
     );
     let appended_argv = r#"exec "$REAL" "$@" -fstack-protector-strong"#.to_owned();
+    // The negative arm's listing as the spec gives it, with `behind` named as the driver that
+    // printed it.
+    let names = |behind: &Path| {
+        format!(
+            r#"case " $* " in
+  *" -fno-stack-protector -### "*)
+    "$REAL" -specs='{spec}' "$@" 2>&1 | sed 's|^COLLECT_GCC=.*|COLLECT_GCC={behind}|' >&2
+    exit 0 ;;
+esac
+{through_spec}"#,
+            spec = spec.display(),
+            behind = behind.display()
+        )
+    };
+    let behind_appends = names(&fake_driver_named(
+        work.dir(),
+        "sets-the-word-too",
+        &real_cc(),
+        &appended_argv,
+    ));
+    let behind_other = names(&fake_driver_named(
+        work.dir(),
+        "another-compiler",
+        &real_cc(),
+        r#"case "$1" in --version) echo "othercc 1.0"; exit 0 ;; esac
+exec "$REAL" "$@""#,
+    ));
     let args = ["--profile", "bare", "--probe", "stack-canary"];
     let run = |name: &str, driver: &Path| {
         let dir = work.dir().join(name);
@@ -13086,40 +13297,66 @@ esac
     }
     let (cell, _) = cell_and_rule(&plain, "canary-emitted");
     assert_eq!(cell["controls"]["discriminating"], true, "{cell}");
+    assert!(cell["controls"]["forced_negative"].is_null(), "{cell}");
     for arm in ["positive", "negative"] {
         for key in ["overridden", "overridden_unread"] {
             assert!(cell["controls"][arm][key].is_null(), "{cell}");
         }
     }
 
-    let mut withheld = 0;
+    let mut read = 0;
     let named =
         serde_json::json!({ "flag": "-fno-stack-protector", "by": "-fstack-protector-strong" });
-    let overridden = "negative-overridden";
+    let overridden = Some("negative-overridden");
+    // Each row: the wrapper, the cause it withholds under or `None` where it reads forced, the
+    // record on the arm that shows the observable, and what its `overridden_unread` quotes.
     let rows = [
-        ("appended", &through_spec, overridden, named.clone(), None),
+        ("appended", &through_spec, None, named.clone(), None),
         (
             "unlisted",
             &unlisted,
-            "negative-also-shows",
+            Some("negative-also-shows"),
             Value::Null,
             Some("fakecc: error: no listing"),
         ),
-        ("appended-argv", &appended_argv, overridden, named, None),
+        ("appended-argv", &appended_argv, None, named.clone(), None),
+        (
+            "behind-appends",
+            &behind_appends,
+            overridden,
+            named.clone(),
+            None,
+        ),
+        ("behind-other", &behind_other, overridden, named, None),
     ];
     for (name, script, cause, record, unread) in rows {
         let driver = fake_driver_named(work.dir(), name, &real_cc(), script);
         let report = run(&format!("{name}-run"), &driver);
         let (cell, rule) = cell_and_rule(&report, "canary-emitted");
         assert_eq!(rule, None, "{name}: no rule gates the cell: {cell}");
-        assert_eq!(cell["verdict"], "probe-invalid", "{name}: {cell}");
         let controls = &cell["controls"];
-        assert_eq!(controls["withheld_because"], cause, "{name}: {controls}");
-        assert_eq!(
-            controls["negative"]["overridden"], record,
-            "{name}: {controls}"
-        );
-        let said = controls["negative"]["overridden_unread"].as_str();
+        // The arm the named driver built under the negative control's flags.
+        let shows = if let Some(cause) = cause {
+            assert_eq!(cell["verdict"], "probe-invalid", "{name}: {cell}");
+            assert_eq!(controls["withheld_because"], cause, "{name}: {controls}");
+            assert!(controls["forced_negative"].is_null(), "{name}: {controls}");
+            &controls["negative"]
+        } else {
+            assert_eq!(cell["verdict"], "on", "{name}: {cell}");
+            assert_eq!(controls["discriminating"], true, "{name}: {controls}");
+            let behind = &controls["negative"];
+            assert_eq!(behind["outcome"], "absent", "{name}: {controls}");
+            for key in ["overridden", "overridden_unread"] {
+                assert!(behind[key].is_null(), "{name}: {controls}");
+            }
+            assert_ne!(
+                behind["build"]["argv"][0], controls["forced_negative"]["build"]["argv"][0],
+                "{name}: {controls}"
+            );
+            &controls["forced_negative"]
+        };
+        assert_eq!(shows["overridden"], record, "{name}: {controls}");
+        let said = shows["overridden_unread"].as_str();
         assert_eq!(said.is_some(), unread.is_some(), "{name}: {controls}");
         if let (Some(said), Some(quoted)) = (said, unread) {
             assert!(said.contains(quoted), "{name}: {controls}");
@@ -13131,18 +13368,15 @@ esac
             controls["positive"]["outcome"], "present",
             "{name}: {controls}"
         );
+        assert_eq!(shows["outcome"], "present", "{name}: {controls}");
         assert_eq!(
-            controls["negative"]["outcome"], "present",
-            "{name}: {controls}"
-        );
-        assert_eq!(
-            controls["negative"]["flags"],
+            shows["flags"],
             serde_json::json!(["-fno-stack-protector"]),
             "{name}: {controls}"
         );
-        withheld += 1;
+        read += 1;
     }
-    assert_eq!(withheld, 3, "the three wrapped runs were read");
+    assert_eq!(read, 5, "the five wrapped runs were read");
 }
 
 #[test]
@@ -13199,6 +13433,16 @@ fn a_specs_file_that_appends_after_a_positive_arm_is_named_on_that_arm() {
         controls["positive"]["overridden_unread"].is_null(),
         "{controls}"
     );
+    // The same word forces initialization on: `auto-var-init-active` reads the measured build
+    // beside the arm the wrapper built, and the report holds together with the fill unread,
+    // which the umbrella's zero-init slot carries as `indeterminate`.
+    let (active, _) = cell_and_rule(&report, "auto-var-init-active");
+    assert_eq!(active["verdict"], "on", "{active}");
+    assert_eq!(
+        active["controls"]["forced_negative"]["overridden"]["by"], "-ftrivial-auto-var-init=zero",
+        "{active}"
+    );
+    assert_eq!(report["consistency"]["status"], "consistent");
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub mod env;
 pub mod error;
 pub mod fingerprint;
 pub mod fixture;
+pub mod forced;
 pub mod guide;
 pub mod link_inputs;
 pub mod listings;

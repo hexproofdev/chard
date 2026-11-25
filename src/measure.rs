@@ -1342,6 +1342,7 @@ fn publish(observation: &mut Observation, workdir: &Path) {
             Some(&mut controls.positive),
             Some(&mut controls.negative),
             controls.regime_negative.as_mut(),
+            controls.forced_negative.as_deref_mut(),
         ];
         for arm in arms.into_iter().flatten() {
             text(&mut arm.detail);
@@ -1792,6 +1793,99 @@ fn unmeasured(probe: &Probe, stage: &str, err: &anyhow::Error) -> ProbeOutcome {
     }
 }
 
+/// A check's control triple as the driver behind the named one built it
+/// ([`unwrapped_triple`]).
+struct Unwrapped {
+    positive: Variant,
+    positive_reading: probe::Decoding,
+    negative: Variant,
+    negative_reading: probe::Decoding,
+    /// The regime arm and its reading, where one was owed.
+    regime: Option<(Variant, probe::Decoding)>,
+}
+
+/// `check`'s control triple built by the driver behind the one the run names, under the
+/// flags the named driver's arms were built with (the positive list, the negative list, and
+/// the regime arm's where one is owed), where its listing under the negative list names one
+/// ([`crate::forced::behind`]) and the triple discriminates: the positive arm shows the
+/// observable, the negative arm does not, and neither does an owed regime arm. `None` in
+/// every other case, which leaves the named driver's arms to stand. The negative arm is built
+/// first, since it alone decides most cases.
+///
+/// # Errors
+///
+/// Errors as [`Driver::gather`] does.
+fn unwrapped_triple(
+    driver: &Driver<'_>,
+    probe: &Probe,
+    check: &Check,
+    (positive_flags, negative_flags, regime_flags): (&[String], &[String], Option<&[String]>),
+) -> Result<Option<Unwrapped>> {
+    let language = match probe.lang {
+        Lang::C => "c",
+        Lang::Cxx => "c++",
+    };
+    let Some(behind) =
+        crate::forced::behind(driver.driver_for(probe.lang)?, negative_flags, language)
+    else {
+        return Ok(None);
+    };
+    let mut toolchain = driver.toolchain.clone();
+    match probe.lang {
+        Lang::C => toolchain.driver_path = behind,
+        Lang::Cxx => toolchain.cxx_driver_path = Some(behind),
+    }
+    let unwrapped = Driver {
+        toolchain: &toolchain,
+        workdir: driver.workdir,
+        timeout: driver.timeout,
+        structured: driver.structured,
+        witness: driver.witness,
+    };
+    let read = |variant: &Variant, shows: probe::Outcome| {
+        variant
+            .sufficient_for(check.channel())
+            .ok()
+            .map(|()| reading(check, variant))
+            .filter(|r| r.detection.outcome == shows)
+    };
+    let negative = unwrapped.gather(
+        probe,
+        negative_flags,
+        &format!("{}-neg-unwrapped", check.id),
+    )?;
+    let Some(negative_reading) = read(&negative, probe::Outcome::Absent) else {
+        return Ok(None);
+    };
+    let positive = unwrapped.gather_with(
+        probe,
+        positive_flags,
+        &check.positive_inputs(),
+        &format!("{}-pos-unwrapped", check.id),
+    )?;
+    let Some(positive_reading) = read(&positive, probe::Outcome::Present) else {
+        return Ok(None);
+    };
+    let regime = match regime_flags {
+        Some(flags) => {
+            let arm =
+                unwrapped.gather(probe, flags, &format!("{}-regime-neg-unwrapped", check.id))?;
+            let Some(arm_reading) = read(&arm, probe::Outcome::Absent) else {
+                return Ok(None);
+            };
+            Some((arm, arm_reading))
+        }
+        None => None,
+    };
+    Ok(Some(Unwrapped {
+        positive,
+        positive_reading,
+        negative,
+        negative_reading,
+        regime,
+    }))
+}
+
 /// Decide one check: validate the detector with a forced-on and a forced-off build,
 /// then read the measured build through it.
 ///
@@ -1990,6 +2084,77 @@ pub fn run_check(
             _ => (None, None),
         }
     };
+    // Where the negative control shows the observable as the positive control and the
+    // measured build do, the triple is built again by the driver behind the named one, if
+    // its listing names one (`crate::forced`). Where that triple discriminates the detector
+    // works, and the named driver forces the observable on: `decide` reads the triple built
+    // behind it, and the negative control as the named driver built it is published beside
+    // (`Controls::forced_negative`). In every other case the arms above stand as they are.
+    let unwrapped = if negative_variant.is_some()
+        && bare_detection.outcome == probe::Outcome::Present
+        && [&positive_reading, &negative_reading]
+            .iter()
+            .all(|r| r.as_ref().map(|r| r.detection.outcome) == Some(probe::Outcome::Present))
+    {
+        unwrapped_triple(
+            driver,
+            probe,
+            check,
+            (&positive_flags, &negative_flags, regime_flags.as_deref()),
+        )?
+    } else {
+        None
+    };
+    let mut forced_negative = None;
+    let (
+        positive,
+        positive_reading,
+        negative_variant,
+        negative_reading,
+        regime,
+        regime_negative_reading,
+        positive_overridden,
+        negative_overridden,
+    ) = match (unwrapped, negative_variant, negative_reading) {
+        (Some(behind), Some(named), Some(named_reading)) => {
+            forced_negative = Some(Box::new(report::ControlArm {
+                flags: negative_flags.clone(),
+                outcome: Some(named_reading.detection.outcome),
+                detail: Some(named_reading.detection.observed),
+                build: named.build,
+                run: named.run,
+                macro_source: None,
+                macro_dump: None,
+                decoded: None,
+                overridden: negative_overridden,
+            }));
+            let (regime, regime_reading) = match behind.regime {
+                Some((arm, arm_reading)) => (Some(arm), Some(Some(arm_reading))),
+                None => (None, None),
+            };
+            (
+                behind.positive,
+                Some(behind.positive_reading),
+                Some(behind.negative),
+                Some(behind.negative_reading),
+                regime,
+                regime_reading,
+                None,
+                None,
+            )
+        }
+        (_, negative_variant, negative_reading) => (
+            positive,
+            positive_reading,
+            negative_variant,
+            negative_reading,
+            regime,
+            regime_negative_reading,
+            positive_overridden,
+            negative_overridden,
+        ),
+    };
+    let negative_arm = negative_variant.as_ref().unwrap_or(clean);
     // Each arm reaches `decide` with the flags that built it, the same lists the three
     // `gather` calls above were given, so the published `Controls` is complete on
     // construction and cannot claim fewer flags than built an arm.
@@ -2015,6 +2180,7 @@ pub fn run_check(
             }),
         check.levels.grade(),
     );
+    controls.forced_negative = forced_negative;
     // Every arm publishes what it compiled and what happened when it ran, whether the
     // triple agreed or not, so a reader can re-run an arm and check the outcome it is
     // being asked to take on trust.
@@ -9609,6 +9775,7 @@ mod tests {
                 overridden: None,
             },
             regime_negative: None,
+            forced_negative: None,
             discrimination: report::Discrimination::Withheld(
                 report::WithheldBecause::PositiveSilent,
             ),

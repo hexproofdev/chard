@@ -45,7 +45,8 @@ negative   cc <flag forced off> probe.c    <- must NOT show it
 
 The positive and negative arms are the **controls**. The measured verdict is trusted only when
 the positive arm shows the observable and the negative arm does not. Otherwise the recipe is
-broken on this toolchain, and the check is `probe-invalid`, never `off`.
+broken on this toolchain, and the check is `probe-invalid`, never `off`, unless a wrapper forces
+the flag (below).
 
 The driver's own stderr can make an exception:
 
@@ -57,6 +58,18 @@ The driver's own stderr can make an exception:
 
 A bug in a reader that hides an observable everywhere, such as a wrong padding rule for ELF
 notes, also silences the positive arm. The check then reads `probe-invalid` rather than `off`.
+
+**A wrapper can force a flag.** Wolfi's `gcc` is a script that hands the compiler a specs file,
+and the file sets `-fno-strict-overflow` after the command line, so the negative arm shows the
+observable against its own flag. Where the negative arm, the positive arm and the measured
+build all show it, chard reads the driver's `-###` listing for the driver behind the one it
+ran: gcc prints the path it was run as (`COLLECT_GCC`). Where that is another file that prints
+the same `--version` line, chard builds the arms again with it. Where those arms discriminate,
+the detector works and the toolchain forces the observable on. The check then takes the
+measured build's verdict, `controls` holds the arms the driver behind built, and
+`controls.forced_negative` holds the negative arm as the named driver built it. In every other
+case the check is `probe-invalid` as above: the listing names no other driver, as clang's
+never does, or the driver behind shows the observable too.
 
 **The controls carry none of the profile's hardening flags.** They ask whether the detector can
 tell on from off on this toolchain. Built on the profile, they would ask whether the profile lets

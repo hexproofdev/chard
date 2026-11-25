@@ -3247,6 +3247,48 @@
           },
           "description": "The negative control re-run under the measured profile's own flags, since the profile-free arms cannot show that the measured build's signal is the flag's. Where it shows the observable, a co-enabled flag produces the signal and the verdict is withheld."
         },
+        "forced_negative": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "flags",
+            "outcome"
+          ],
+          "properties": {
+            "flags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "`negative.flags`."
+            },
+            "build": {
+              "$ref": "#/$defs/build_record",
+              "description": "What the arm compiled and how the compile ended; its `argv` begins with `toolchain.driver` or `toolchain.cxx_driver`."
+            },
+            "run": {
+              "$ref": "#/$defs/run_record",
+              "description": "What the arm's artifact did when it was run, on the `runtime` channel."
+            },
+            "outcome": {
+              "const": "present",
+              "description": "The arm showed the observable."
+            },
+            "detail": {
+              "type": "string",
+              "description": "What the detector observed for this arm, as `negative.detail` is written."
+            },
+            "overridden": {
+              "$ref": "#/$defs/overridden",
+              "description": "What the compile command the driver lists under this arm's flags showed of the arm's flag, where it sets the arm's option otherwise."
+            },
+            "overridden_unread": {
+              "type": "string",
+              "description": "Why the compile command the driver lists under this arm's flags could not be read. Never beside `overridden`."
+            }
+          },
+          "description": "The toolchain forces the observable on. The negative control as the named driver built it, which showed the observable against its own flags as the positive control and the measured build did, where the driver behind the named one built a triple that discriminates. The driver behind is the one gcc's `-###` listing under the arm's flags names as `COLLECT_GCC`, where that is another file than the named driver and both print the same first line for `--version`. Beside this key, `positive`, `negative` and `regime_negative` are the arms the driver behind built (each one's `build.argv` begins with it), and the verdict is the measured build's reading, which the named driver built. Absent on every other triple, one whose named driver has no driver behind it or whose driver behind shows the observable too among them: those withhold under `withheld_because`."
+        },
         "discriminating": {
           "type": "boolean",
           "description": "positive showed the observable AND negative did not. When false the measurement verdict must be `probe-invalid`."

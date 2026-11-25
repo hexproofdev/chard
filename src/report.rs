@@ -461,6 +461,15 @@ pub struct Controls {
     /// detectors whose discriminating power depends on that regime.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub regime_negative: Option<ControlArm>,
+    /// The negative control as the named driver built it, where it showed the observable
+    /// against its own flags and the triple built by the driver behind that one
+    /// ([`crate::forced`]) discriminated: the toolchain forces the observable on, and the
+    /// flag that turns it off does not. Then `positive`, `negative` and `regime_negative`
+    /// are the driver behind's, as each one's `build.argv` says, and this arm carries its
+    /// flags, outcome, detail, build, run and what the driver's compile command showed of
+    /// its flag, and nothing else. `None` on every other triple.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_negative: Option<Box<ControlArm>>,
     /// Whether the triple licensed a verdict, and if not, why. Publishes as
     /// `discriminating` plus, when withheld, `withheld_because` and `failure_reason`.
     #[serde(flatten)]
@@ -2180,6 +2189,7 @@ impl Observation {
                 arm_cut(&c.positive)
                     || arm_cut(&c.negative)
                     || c.regime_negative.as_ref().is_some_and(arm_cut)
+                    || c.forced_negative.as_deref().is_some_and(arm_cut)
             })
     }
 
@@ -5973,6 +5983,7 @@ pub fn decide(
             decoded: None,
             overridden: None,
         }),
+        forced_negative: None,
         discrimination,
     };
 
@@ -12605,6 +12616,7 @@ fn controls_agree(observations: &[Observation], profile_is_clean: bool) -> Vec<C
             continue;
         };
         out.extend(overridden_agrees(o, c));
+        out.extend(forced_agrees(o, c));
         let derived = plain_controls(c.positive.outcome, c.negative.outcome, overridden_arm(c))
             .or_else(|| {
                 regime_controls(
@@ -12746,6 +12758,48 @@ fn overridden_agrees(o: &Observation, c: &Controls) -> Vec<Contradiction> {
             )
         })
         .collect()
+}
+
+/// A contradiction where `c` publishes a `forced_negative` no forced reading could have: the
+/// arm shows the observable under the flags of a `negative` that does not, beside a triple
+/// that discriminated and a verdict other than `off`, and another driver built it than built
+/// `negative`. Its `overridden` finding, where it has one, stands beside its own flags.
+fn forced_agrees(o: &Observation, c: &Controls) -> Option<Contradiction> {
+    fn program(arm: &ControlArm) -> Option<&String> {
+        arm.build.as_ref().and_then(|b| b.argv.first())
+    }
+    let forced = c.forced_negative.as_deref()?;
+    let stray = forced
+        .overridden
+        .as_ref()
+        .and_then(crate::overridden::Listed::found)
+        .is_some_and(|found| !crate::overridden::stands(found, &forced.flags));
+    let why = if !c.discriminating() {
+        "the triple beside it did not discriminate"
+    } else if forced.outcome != Some(Outcome::Present) {
+        "the arm does not show the observable"
+    } else if forced.flags != c.negative.flags {
+        "the arm's flags are not the negative control's"
+    } else if program(forced).is_some() && program(forced) == program(&c.negative) {
+        "the driver that built the arm built the negative control too"
+    } else if o.verdict == Verdict::Off {
+        "the measured build does not show the observable"
+    } else if stray {
+        "the record's flag is not one of the arm's"
+    } else {
+        return None;
+    };
+    Some(cell_contradiction(
+        RULE_VERDICT_CONTROLS,
+        o,
+        "controls.forced_negative",
+        vec![format!(
+            "observations[{}].controls.forced_negative is published, with verdict {}",
+            o.check,
+            o.verdict.as_str()
+        )],
+        why,
+    ))
 }
 
 /// An observation's gating against the triple its stage could have seen.
@@ -15094,10 +15148,21 @@ fn composite_agrees(
             );
         }
         for k in &c.constituents {
-            // Grounding: a constituent's copied verdict must be the observation's.
+            // Grounding: a constituent's copied verdict must be the observation's. The
+            // zero-init slot's is the one `zero_init_decision` makes of it: an `on` whose fill
+            // mode no measurement established is carried as `indeterminate`.
             if let Some(v) = k.verdict
                 && let Some(obs) = observations.iter().find(|o| o.check == k.check)
                 && obs.verdict != v
+                && !(k.check == "auto-var-init-active"
+                    && crate::composite::zero_init_decision(
+                        Some(obs.verdict),
+                        observations
+                            .iter()
+                            .find(|o| o.check == "auto-var-init-pattern")
+                            .map(|o| o.verdict),
+                    )
+                    .1 == Some(v))
             {
                 fail(
                     vec![
@@ -16334,6 +16399,7 @@ fn mask_volatile_readings(observation: &mut Observation) {
                 Some(&mut controls.positive),
                 Some(&mut controls.negative),
                 controls.regime_negative.as_mut(),
+                controls.forced_negative.as_deref_mut(),
             ];
             for arm in arms.into_iter().flatten() {
                 if let Some(run) = arm.run.as_mut() {
@@ -16375,6 +16441,7 @@ pub fn normalize(report: &mut Report) {
                 Some(&mut controls.positive),
                 Some(&mut controls.negative),
                 controls.regime_negative.as_mut(),
+                controls.forced_negative.as_deref_mut(),
             ];
             for arm in arms.into_iter().flatten() {
                 if let Some(build) = arm.build.as_mut() {
@@ -21613,6 +21680,7 @@ mod tests {
                 overridden: None,
             },
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Discriminating,
         });
         let withheld = |check: &str, rule: gating_rule::Rule| {
@@ -21694,6 +21762,7 @@ mod tests {
             positive: arm(Outcome::Present),
             negative: arm(Outcome::Absent),
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Discriminating,
         });
         let check = crate::probe::CORPUS
@@ -21963,6 +22032,7 @@ mod tests {
                             overridden: None,
                         },
                         regime_negative: None,
+                        forced_negative: None,
                         discrimination: Discrimination::Discriminating,
                     });
                     o
@@ -22124,6 +22194,7 @@ mod tests {
                 overridden: None,
             },
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Withheld(WithheldBecause::PositiveSilent),
         });
         withheld[0].verdict = Verdict::Indeterminate;
@@ -22450,6 +22521,7 @@ mod tests {
             positive: arm.clone(),
             negative: arm,
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Withheld(cause),
         });
         o
@@ -24370,6 +24442,7 @@ mod tests {
                 positive: arm(Outcome::Present),
                 negative: arm(Outcome::Absent),
                 regime_negative: None,
+                forced_negative: None,
                 discrimination,
             });
             o
@@ -24608,6 +24681,7 @@ mod tests {
             positive: published_arm(Some(Outcome::Present)),
             negative: published_arm(Some(Outcome::Absent)),
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Discriminating,
         });
         o
@@ -26566,6 +26640,7 @@ mod tests {
                 positive: arm(Outcome::Present),
                 negative: arm(Outcome::Absent),
                 regime_negative: None,
+                forced_negative: None,
                 discrimination: Discrimination::Discriminating,
             });
             o
@@ -29372,9 +29447,52 @@ mod tests {
             positive: published_arm(positive),
             negative: published_arm(negative),
             regime_negative: regime,
+            forced_negative: None,
             discrimination,
         });
         o
+    }
+
+    #[test]
+    fn a_forced_arm_is_held_to_the_triple_and_the_verdict_beside_it() {
+        use Discrimination::{Discriminating, Withheld};
+        use Outcome::{Absent, Present};
+
+        let forced = |verdict, negative, discrimination, arm: Option<Outcome>| {
+            let mut o = with_triple(verdict, Some(Present), Some(negative), None, discrimination);
+            let controls = o.controls.as_mut().expect("the triple");
+            controls.forced_negative = Some(Box::new(published_arm(arm)));
+            o
+        };
+        let stands = forced(Verdict::On, Absent, Discriminating, Some(Present));
+        assert!(
+            controls_agree(&[stands], false).is_empty(),
+            "a forced arm that shows the observable beside a triple that discriminated"
+        );
+        let withheld = Withheld(WithheldBecause::NegativeAlsoShows);
+        let violations = [
+            (
+                "beside a withheld triple",
+                forced(Verdict::ProbeInvalid, Present, withheld, Some(Present)),
+            ),
+            (
+                "an arm that does not show the observable",
+                forced(Verdict::On, Absent, Discriminating, Some(Absent)),
+            ),
+            (
+                "a measured build that does not show it",
+                forced(Verdict::Off, Absent, Discriminating, Some(Present)),
+            ),
+        ];
+        for (name, o) in violations {
+            let found = controls_agree(&[o], false);
+            assert!(
+                found
+                    .iter()
+                    .any(|c| c.property.ends_with("controls.forced_negative")),
+                "{name}: {found:?}"
+            );
+        }
     }
 
     #[test]
@@ -29990,6 +30108,7 @@ mod tests {
             positive: pos,
             negative: neg,
             regime_negative: None,
+            forced_negative: None,
             discrimination: Discrimination::Withheld(WithheldBecause::PositiveIndeterminate),
         });
         o.gating = Some(Gating {

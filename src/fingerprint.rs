@@ -22,6 +22,7 @@ pub const DECODER_SOURCES: &[&str] = &[
     "src/compile_inputs.rs",
     "src/composite.rs",
     "src/env.rs",
+    "src/forced.rs",
     "src/guide.rs",
     "src/link_inputs.rs",
     "src/listings.rs",

@@ -62,6 +62,13 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    `probe-invalid` under a compiler that builds PIE by default, as Debian 13's gcc 14.2 does.
    Where the startup objects carry no BTI note, as Debian 12's do, it reads `unsupported` with
    `gating.rule` `link-drops-marking`, as `branch-protection-marked` does there.
+8. Where the driver is a wrapper around gcc that sets a flag after the command line, expect the
+   measured build's reading, `on` for a protection it forces, where 0.2.0 read `probe-invalid`
+   under `negative-also-shows` or `negative-overridden`. Read `controls.forced_negative`, present
+   on exactly those cells, for the negative control as the wrapper built it. Beside it
+   `controls.positive`, `negative` and `regime_negative` are built by the driver behind the
+   wrapper, which each one's `build.argv` names. A cell reads `probe-invalid` as before where
+   gcc's listing names no other driver, or the driver it names shows the observable too.
 
 ## 0.2.0
 
