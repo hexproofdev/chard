@@ -508,24 +508,71 @@ pub(crate) fn detect_strict_flex_arrays(ev: &Evidence<'_>) -> Detection {
             Detection::indeterminate(reason)
         };
     }
-    let level = match (two == 2, one == 1, zero == 0) {
-        (true, true, true) => "3",
-        (true, true, false) => "2",
-        (true, false, false) => "1",
-        (false, false, false) => "0",
-        // Bounded at a wider spelling than a narrower one cannot describe any level:
-        // the flag exempts spellings in one order and nothing produces the reverse.
-        _ => {
-            return Detection::indeterminate(format!(
-                "{observed}: no -fstrict-flex-arrays level produces this combination"
-            ));
-        }
+    let Some(level) = flex_level(two, one, zero) else {
+        return Detection::indeterminate(format!(
+            "{observed}: no -fstrict-flex-arrays level produces this combination"
+        ));
     };
     if level == "0" {
         Detection::absent(format!("{observed} (every trailing array is flexible)"))
     } else {
         Detection::present(Some(level), observed)
     }
+}
+
+/// The `-fstrict-flex-arrays` level whose bounds are `__builtin_object_size(…, 1)` of the
+/// trailing arrays declared `[2]`, `[1]` and `[0]`: a declaration is bounded where the
+/// query answers its own declared size. `None` where no level produces the three: bounded
+/// at a wider spelling than a narrower one describes no level, since the flag exempts
+/// spellings in one order and nothing produces the reverse.
+fn flex_level(two: i64, one: i64, zero: i64) -> Option<&'static str> {
+    match (two == 2, one == 1, zero == 0) {
+        (true, true, true) => Some("3"),
+        (true, true, false) => Some("2"),
+        (true, false, false) => Some("1"),
+        (false, false, false) => Some("0"),
+        _ => None,
+    }
+}
+
+/// What an enforcement run's `CHARD-SFA-BOUND` line says: the line, quoted, whether the build
+/// was optimized (`__OPTIMIZE__`), the level its three sizes give ([`flex_level`]),
+/// `strict-flex-arrays`' observable in the enforcement probe's own build, and glibc's settled
+/// fortify level (`None` where no glibc settled one), each as the program printed it.
+struct SfaBound<'a> {
+    line: &'a str,
+    optimized: bool,
+    level: &'static str,
+    glibc_fortify: Option<u32>,
+}
+
+/// The run's one `CHARD-SFA-BOUND` line, read. `None` where the run printed no such line or
+/// more than one, a field is missing or not a number, a size is `-1` (the query could not
+/// answer), or no level produces the three sizes.
+fn sfa_bound(stdout: &str) -> Option<SfaBound<'_>> {
+    let mut lines = stdout.lines().filter(|l| l.starts_with("CHARD-SFA-BOUND "));
+    let line = lines.next()?.trim_end();
+    if lines.next().is_some() {
+        return None;
+    }
+    let read = |key: &str| -> Option<i64> {
+        line.split_whitespace()
+            .find_map(|f| f.strip_prefix(key)?.parse().ok())
+    };
+    let size = |key: &str| read(key).filter(|size| *size >= 0);
+    let optimized = match read("optimize=")? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let level = flex_level(size("two=")?, size("one=")?, size("zero=")?)?;
+    let glibc_fortify = u32::try_from(read("glibc_fortify=")?).ok();
+    Some(SfaBound {
+        line,
+        optimized,
+        level,
+        glibc_fortify,
+    })
 }
 
 /// The marker `probes/strict_flex_arrays_enforced.c` writes to stderr around each row.
@@ -755,9 +802,28 @@ fn sfa_enforced_ctrl_survived(
             "{observed}: `{line}`: the compiler bounds the ctrl member at the call site and answers the whole object inside an always-inline function"
         ));
     }
-    // An optimized glibc build whose own self-report settles fortify below 2: glibc's
-    // wrappers check no subobject bound there, so the rows cannot show the flag in this
-    // build (`bare-optimized`, which requests no fortify level).
+    // An optimized glibc build fortified below 2 that bounds no trailing array: its own
+    // `CHARD-SFA-BOUND` line, which the program prints, gives level 0 (`strict-flex-arrays`'
+    // reading, in this build) and a glibc fortify level below 2, so nothing enforces a bound
+    // and the check reads `off`. Read off that one line alone, never the self-report section
+    // or another line it shares the stream with, so a build that lost its section reads the
+    // same.
+    if none_caught
+        && let Some(bound) = sfa_bound(&run.stdout)
+        && bound.optimized
+        && bound.level == "0"
+        && bound.glibc_fortify.is_some_and(|level| level < 2)
+    {
+        return Detection::absent(format!(
+            "{observed}: `{}`: the build is optimized, glibc settled its fortify level below 2 and the build bounds no trailing array, so no copy past one is caught",
+            bound.line
+        ));
+    }
+    // An optimized glibc build whose own self-report settles fortify below 2, and which
+    // bounds a trailing array or does not say: glibc's wrappers check no subobject bound
+    // there, so the rows cannot show the flag in this build (`bare-optimized`, which requests
+    // no fortify level), and something other than the fortified copy can enforce the bound
+    // the flag set, which the probe does not look for.
     if none_caught
         && said("optimize=yes")
         && let Some(level) = glibc_fortify_below_two(ev)

@@ -624,7 +624,12 @@ const PROBE_MACRO_BRANCHES: &[(&str, &[&str])] = &[
     ("strict-flex-arrays", &["__OPTIMIZE__"]),
     (
         "strict-flex-arrays-enforced",
-        &["__FreeBSD__", "__OPTIMIZE__", "__clang__"],
+        &[
+            "__FreeBSD__",
+            "__OPTIMIZE__",
+            "__USE_FORTIFY_LEVEL",
+            "__clang__",
+        ],
     ),
     ("trapv", &["__clang__"]),
     ("ub-signed-overflow", &["__OPTIMIZE__", "__clang__"]),
@@ -12392,6 +12397,7 @@ mod tests {
             id if id == g::TARGET_CONTRADICTED.id => reach_target(),
             id if id == g::TARGET_ABI_CONTRADICTED.id => reach_abi(),
             id if id == g::MACRO_CONTRADICTED.id => reach_twin(),
+            id if id == g::STDLIB_LEAVES_NO_SYMBOL.id => reach_twin_controls(),
             other => panic!("{other} has no construction site in `reach`"),
         };
         (gating, quoted)
@@ -13309,6 +13315,161 @@ mod tests {
             gating,
             "`cet-marked` reads `off` on the elf-static channel".to_owned(),
         )
+    }
+
+    /// The C++ assertions pair as the twin pass is handed it: the run twin at `twin`'s verdict
+    /// over a triple of `twin`'s discrimination (none where `twin` is `None`), and the symbol
+    /// check `probe-invalid` over a triple of `symbol`'s, its measured build's own reading
+    /// `measured` (none published where `None`) from a run that printed `chard-opt=` as
+    /// `optimized` says. Hands back the symbol check after
+    /// [`report::read_assertions_symbol_through_twin`], holding that the twin did not move.
+    fn assertions_pair(
+        twin: Option<(Verdict, report::Discrimination)>,
+        symbol: report::Discrimination,
+        measured: Option<probe::Outcome>,
+        optimized: bool,
+    ) -> Observation {
+        let probe = probe_named("cxx-stdlib-assertions");
+        let mut observations = Vec::new();
+        if let Some((verdict, discrimination)) = twin {
+            let mut run = blank_observation(probe, check_named("cxx-stdlib-assertions"), verdict);
+            let mut controls = controls_with_positive(probe::Outcome::Present);
+            controls.discrimination = discrimination;
+            run.controls = Some(controls);
+            observations.push(run);
+        }
+        let mut silent = blank_observation(
+            probe,
+            check_named("cxx-assertions-symbol"),
+            Verdict::ProbeInvalid,
+        );
+        let mut controls = controls_with_positive(probe::Outcome::Absent);
+        controls.discrimination = symbol;
+        silent.controls = Some(controls);
+        let mut run = run_printing("no-check-fired\n");
+        run.stderr = format!("chard-opt={}\n", u8::from(optimized));
+        silent.run = Some(run);
+        silent.evidence.decoded = measured.map(|outcome| report::Decoded {
+            facts: "00".repeat(32),
+            macros: None,
+            clause: if outcome == probe::Outcome::Present {
+                "handler".to_owned()
+            } else {
+                "@otherwise".to_owned()
+            },
+            outcome,
+            level: None,
+        });
+        observations.push(silent);
+        report::read_assertions_symbol_through_twin(&mut observations);
+        for o in &observations {
+            if o.check == "cxx-stdlib-assertions" {
+                assert_eq!(
+                    Some(o.verdict),
+                    twin.map(|(v, _)| v),
+                    "the twin keeps its verdict"
+                );
+                assert!(o.gating.is_none(), "the twin is not moved");
+            }
+        }
+        observations.pop().expect("the symbol check")
+    }
+
+    /// [`reach`] for `stdlib-leaves-no-handler-symbol`, through
+    /// [`report::read_assertions_symbol_through_twin`] over a run's settled observations: the
+    /// symbol check `probe-invalid` under `positive-silent`, its measured build absent, beside
+    /// its run twin `off` over a triple that discriminated.
+    fn reach_twin_controls() -> (report::Gating, String) {
+        let gating = assertions_pair(
+            Some((Verdict::Off, report::Discrimination::Discriminating)),
+            report::Discrimination::Withheld(report::WithheldBecause::PositiveSilent),
+            Some(probe::Outcome::Absent),
+            true,
+        )
+        .gating
+        .expect("stdlib-leaves-no-handler-symbol was not reached");
+        (
+            gating,
+            "`cxx-stdlib-assertions` reads `off` over a triple whose positive arm stopped"
+                .to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_silent_symbol_reads_unsupported_only_beside_a_run_twin_that_discriminated() {
+        use report::{Discrimination, WithheldBecause};
+
+        let discriminating = Discrimination::Discriminating;
+        let silent = Discrimination::Withheld(WithheldBecause::PositiveSilent);
+        let absent = Some(probe::Outcome::Absent);
+
+        let read = assertions_pair(Some((Verdict::On, discriminating)), silent, absent, true);
+        assert_eq!(read.verdict, Verdict::Unsupported);
+        let gating = read.gating.expect("the rule is published");
+        assert_eq!(gating.rule, report::gating_rule::STDLIB_LEAVES_NO_SYMBOL);
+        assert!(
+            gating.reason.contains("`cxx-stdlib-assertions` reads `on`")
+                && gating.reason.contains("`-sentinel-positive`"),
+            "the reason names the twin's verdict and the positive arm's flags: {}",
+            gating.reason
+        );
+
+        // Each stays `probe-invalid`: a twin that did not discriminate (a library older than
+        // the macro); a twin a later stage withheld over a triple that discriminated (a run
+        // under emulation); no twin; a symbol check withheld for another cause; a measured
+        // build that holds the handler, one whose reading is not published, and an unoptimized
+        // one that holds none (`bare`, which asks for no assertions: an `-O0` build that did would
+        // hold the handler, so the toolchain does provide it there).
+        let unoptimized = false;
+        for (case, twin, symbol, measured, optimized) in [
+            (
+                "twin silent",
+                Some((Verdict::ProbeInvalid, silent)),
+                silent,
+                absent,
+                true,
+            ),
+            (
+                "twin withheld",
+                Some((Verdict::Indeterminate, discriminating)),
+                silent,
+                absent,
+                true,
+            ),
+            ("no twin", None, silent, absent, true),
+            (
+                "another cause",
+                Some((Verdict::On, discriminating)),
+                Discrimination::Withheld(WithheldBecause::NegativeAlsoShows),
+                absent,
+                true,
+            ),
+            (
+                "measured holds the handler",
+                Some((Verdict::On, discriminating)),
+                silent,
+                Some(probe::Outcome::Present),
+                true,
+            ),
+            (
+                "measured unread",
+                Some((Verdict::On, discriminating)),
+                silent,
+                None,
+                true,
+            ),
+            (
+                "measured unoptimized",
+                Some((Verdict::Off, discriminating)),
+                silent,
+                absent,
+                unoptimized,
+            ),
+        ] {
+            let held = assertions_pair(twin, symbol, measured, optimized);
+            assert_eq!(held.verdict, Verdict::ProbeInvalid, "{case}");
+            assert!(held.gating.is_none(), "{case}");
+        }
     }
 
     /// [`reach`] for `target-abi-contradicted`, through the same function over an

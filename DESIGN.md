@@ -142,6 +142,13 @@ macro that reports the operator's request has no twin, and neither do the few ch
 macro reading is withheld as `indeterminate` under `macro-contradicted-by-artifact`, and the
 twin keeps its verdict.
 
+A twin also answers a reading that would otherwise be withheld. `cxx-assertions-symbol`, whose
+positive arm and optimized measured build leave no handler symbol, reads `unsupported` under
+`stdlib-leaves-no-handler-symbol` where `cxx-stdlib-assertions` is a measurement whose triple
+discriminated: the assertions fire in a run and the optimized build leaves no symbol for them.
+A twin never supplies an `on`, `off` or `partial`: `detect` restates each against the measured
+build's own decoder.
+
 ## Verdict vocabulary
 
 | verdict | meaning |

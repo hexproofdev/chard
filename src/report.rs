@@ -1143,7 +1143,9 @@ pub mod gating_rule {
         /// After the target stage, over the run's settled verdicts:
         /// [`super::withhold_contradicted_macros`] withholds a macro-channel reading where a
         /// twin read the opposite presence ([`super::MACRO_TWINS`]). It reads verdicts only,
-        /// so a twin the ladder withheld decides nothing, and it moves no twin.
+        /// so a twin the ladder withheld decides nothing, and it moves no twin. Then
+        /// [`super::read_assertions_symbol_through_twin`] answers a silent symbol check from
+        /// its run twin's triple, and moves no twin either.
         Twin,
     }
 
@@ -1352,6 +1354,10 @@ pub mod gating_rule {
         /// macro reading it contradicts: each named with its check, its channel and its
         /// verdict.
         TwinReading,
+        /// The verdict of a twin check in the same report over a triple that discriminated,
+        /// one that reads the same protection from a run of the probe, beside the flags of
+        /// this check's positive arm, which showed nothing.
+        TwinControls,
     }
 
     /// One gating rule, one row of the table [`ALL`]. Publishes as the id alone, so
@@ -1873,8 +1879,10 @@ pub mod gating_rule {
     /// The measured build was optimized under glibc and its settled fortify level
     /// (`__USE_FORTIFY_LEVEL` in the probe's own self-report) is below 2, where glibc's wrappers
     /// check no subobject bound, so `strict-flex-arrays-enforced`'s rows cannot show the flag in
-    /// this build. The control arms carry `-D_FORTIFY_SOURCE=2`, so the triple discriminates
-    /// and the measured build alone cannot answer. The detector names the rule in its reading.
+    /// this build, and the build bounds a trailing array or its run does not say whether it
+    /// does: one that bounds none (its `CHARD-SFA-BOUND` line at level 0) reads `off`. The
+    /// control arms carry `-D_FORTIFY_SOURCE=2`, so the triple discriminates and the measured
+    /// build alone cannot answer. The detector names the rule in its reading.
     pub const FORTIFY_BELOW_SUBOBJECT_LEVEL: Rule = Rule {
         id: "fortify-below-the-subobject-level",
         premise: InstrumentLimitation,
@@ -1983,6 +1991,23 @@ pub mod gating_rule {
         arms: &[],
         evidence: Evidence::TwinReading,
     };
+    /// `cxx-assertions-symbol`'s positive arm, an optimized build with the assertions
+    /// requested, left no handler symbol the check watches, nor did the optimized measured build, while
+    /// its twin `cxx-stdlib-assertions`, which reads the same assertions from a run, is a
+    /// measurement over a triple that discriminated in the same report: the library's
+    /// assertions work, and an optimized build of them leaves no such symbol. libstdc++ 11 calls `__replacement_assert`, an inline function g++
+    /// 11.4.0 inlines at `-O2` (clang 14.0.0 over the same library kept it), where libstdc++
+    /// 13 calls `__glibcxx_assert_fail` in the shared library. See
+    /// [`super::read_assertions_symbol_through_twin`].
+    pub const STDLIB_LEAVES_NO_SYMBOL: Rule = Rule {
+        id: "stdlib-leaves-no-handler-symbol",
+        premise: ToolchainFact,
+        statement: "the library's assertions fire in a run and leave no handler symbol in an \
+                    optimized build",
+        stage: Stage::Twin,
+        arms: &[],
+        evidence: Evidence::TwinControls,
+    };
 
     /// Every rule: the one table of gating rules. Each is reached by its own construction
     /// site, held by `every_gating_rule_is_reached_by_its_own_construction_site`.
@@ -2038,6 +2063,7 @@ pub mod gating_rule {
         SIGNED_OVERFLOW_SANITIZED,
         LTO_CODEGEN_AT_LINK,
         MACRO_CONTRADICTED,
+        STDLIB_LEAVES_NO_SYMBOL,
     ];
 
     /// The rule a report names `id`, if the table has one.
@@ -3652,11 +3678,16 @@ fn presence<O: ObservationView + ?Sized>(o: &O) -> Option<bool> {
 /// and channel, as [`Observation`] and [`ObservationOnRead`] carry them.
 trait TwinView: ObservationView {
     fn channel_read(&self) -> Option<Channel>;
+    /// `controls.discriminating`, where the observation carries a triple.
+    fn discriminating(&self) -> Option<bool>;
 }
 
 impl TwinView for Observation {
     fn channel_read(&self) -> Option<Channel> {
         Some(self.channel)
+    }
+    fn discriminating(&self) -> Option<bool> {
+        self.controls.as_ref().map(Controls::discriminating)
     }
 }
 
@@ -3882,6 +3913,74 @@ pub fn withhold_contradicted_macros(observations: &mut [Observation]) -> MacroWi
         withheld.entries.push((o.check.clone(), had, contradicting));
     }
     withheld
+}
+
+/// The check whose triple [`read_assertions_symbol_through_twin`] reads beside
+/// [`CXX_ASSERTIONS_SYMBOL`]: the same assertions, read from a run.
+const CXX_ASSERTIONS_RUN: &str = "cxx-stdlib-assertions";
+/// The artifact half of the C++ assertions pair.
+const CXX_ASSERTIONS_SYMBOL: &str = "cxx-assertions-symbol";
+
+/// Whether the C++ assertions probe's measured build was optimized, as its own run says on
+/// stderr (`chard-opt=1`, from `__OPTIMIZE__` inside the program), so the positive arm's
+/// `-O2` answers for it.
+fn measured_build_optimized(o: &Observation) -> bool {
+    o.run
+        .as_ref()
+        .is_some_and(|run| run.stderr.lines().any(|line| line.trim() == "chard-opt=1"))
+}
+
+/// After [`withhold_contradicted_macros`]: `cxx-assertions-symbol`, `probe-invalid` under
+/// `positive-silent` with no gating, its measured build optimized and that build's own
+/// reading `absent`, reads `unsupported` under `stdlib-leaves-no-handler-symbol` where
+/// `cxx-stdlib-assertions` in the same run is a measurement over a triple that
+/// discriminated: the library's assertions fired in a run, and neither the optimized positive
+/// arm nor the optimized measured build left a symbol for them. An unoptimized measured
+/// build (which under libstdc++ 11 keeps the handler where the assertions are asked for), a
+/// measured build that holds the symbol, and a twin a later stage withheld leave the cell
+/// `probe-invalid`. The twin keeps its verdict. No second witness is built from the object code: it would repeat the twin's
+/// verdict at the risk of a wrong one.
+pub fn read_assertions_symbol_through_twin(observations: &mut [Observation]) {
+    let Some(twin) = observations
+        .iter()
+        .find(|o| {
+            o.check == CXX_ASSERTIONS_RUN
+                && o.verdict.is_measurement()
+                && o.controls.as_ref().is_some_and(Controls::discriminating)
+        })
+        .map(|o| o.verdict)
+    else {
+        return;
+    };
+    for o in observations.iter_mut() {
+        if o.check == CXX_ASSERTIONS_SYMBOL
+            && o.verdict == Verdict::ProbeInvalid
+            && o.gating.is_none()
+            && o.controls.as_ref().and_then(Controls::withheld)
+                == Some(WithheldBecause::PositiveSilent)
+            && o.evidence.decoded.as_ref().map(|d| d.outcome) == Some(Outcome::Absent)
+            && measured_build_optimized(o)
+        {
+            let flags = o
+                .controls
+                .as_ref()
+                .map(|c| c.positive.flags.join(" "))
+                .unwrap_or_default();
+            let rule = gating_rule::STDLIB_LEAVES_NO_SYMBOL;
+            o.gating = Some(Gating {
+                rule,
+                arch: None,
+                libc: None,
+                needs_vm: corpus_check_by_id(&o.check).is_some_and(|c| c.gate.needs_vm),
+                reason: format!(
+                    "`{CXX_ASSERTIONS_RUN}` reads `{}` over a triple whose positive arm stopped at the library's own assertion, and this check's positive arm, built with `{flags}`, left none of the handler symbols it watches, nor did the optimized measured build: under this compiler the library's optimized assertions leave no such symbol",
+                    twin.as_str()
+                ),
+            });
+            o.verdict = rule.verdict();
+            o.level = None;
+        }
+    }
 }
 
 /// What an artifact must be for a check's observable to be reachable in it at all.
@@ -8237,6 +8336,9 @@ impl TwinView for ObservationOnRead {
             .map(|c| c.0)
             .or_else(|| corpus_check_by_id(&self.check).map(Check::channel))
     }
+    fn discriminating(&self) -> Option<bool> {
+        self.controls.as_ref().map(|c| c.discriminating)
+    }
 }
 
 impl ObservationView for ObservationOnRead {
@@ -11601,7 +11703,10 @@ fn unearned_macro_verdict(
 /// Each macro-channel measurement against the twins that read its protection from the
 /// built thing, and each withholding under `macro-contradicted-by-artifact` against the
 /// twins it rests on, all in the file. It reads [`contradicting_twins`], the selection
-/// [`withhold_contradicted_macros`] withholds by.
+/// [`withhold_contradicted_macros`] withholds by. A cell under
+/// `stdlib-leaves-no-handler-symbol` is held to the same rule: it rests on a
+/// `positive-silent` triple of its own and its run twin's measurement over a triple that
+/// discriminated ([`read_assertions_symbol_through_twin`]).
 fn macro_verdicts_agree_with_twins<O: TwinView>(observations: &[O]) -> Vec<Contradiction> {
     observations
         .iter()
@@ -11628,6 +11733,40 @@ fn macro_verdicts_agree_with_twins<O: TwinView>(observations: &[O]) -> Vec<Contr
                     claims,
                     detail: "a macro-channel measurement of a code-generation observable is held to the checks that read the same protection from the built thing"
                         .to_owned(),
+                });
+            }
+            if o.gating_rule() == Some(gating_rule::STDLIB_LEAVES_NO_SYMBOL.id) {
+                let rule = gating_rule::STDLIB_LEAVES_NO_SYMBOL.id;
+                let silent = o.withheld_because() == Some(WithheldBecause::PositiveSilent.as_str());
+                let twin = observations.iter().any(|t| {
+                    t.check() == CXX_ASSERTIONS_RUN
+                        && t.verdict().is_measurement()
+                        && t.discriminating() == Some(true)
+                });
+                if check == CXX_ASSERTIONS_SYMBOL && silent && twin {
+                    return None;
+                }
+                let mut claims = vec![format!("observations[{check}].gating.rule = {rule}")];
+                if check != CXX_ASSERTIONS_SYMBOL {
+                    claims.push(format!("the rule answers `{CXX_ASSERTIONS_SYMBOL}` alone"));
+                }
+                if !silent {
+                    claims.push(format!(
+                        "observations[{check}].controls.withheld_because is not positive-silent"
+                    ));
+                }
+                if !twin {
+                    claims.push(format!(
+                        "no `{CXX_ASSERTIONS_RUN}` in this report is a measurement over a triple that discriminated"
+                    ));
+                }
+                return Some(Contradiction {
+                    rule: RULE_MACRO_TWIN.to_owned(),
+                    property: format!("observations[{check}].gating"),
+                    claims,
+                    detail: format!(
+                        "`{rule}` rests on a silent positive arm and the run twin's measurement"
+                    ),
                 });
             }
             if o.gating_rule() != Some(gating_rule::MACRO_CONTRADICTED.id) {
@@ -23067,6 +23206,64 @@ mod tests {
             levelled("cet-endbr-emitted", Verdict::Off, None),
         ]);
         assert!(withheld.is_empty(), "{withheld:?}");
+    }
+
+    #[test]
+    fn a_silent_symbol_answered_by_its_twin_is_held_to_the_twin_on_read() {
+        let doc = |twin_verdict: &str, twin_discriminating: bool, symbol_cause: &str| {
+            serde_json::json!({
+                "observations": [
+                    {"check": "cxx-stdlib-assertions", "verdict": twin_verdict,
+                     "channel": "runtime",
+                     "controls": {"discriminating": twin_discriminating}},
+                    {"check": "cxx-assertions-symbol", "verdict": "unsupported",
+                     "channel": "elf-static",
+                     "gating": {"rule": "stdlib-leaves-no-handler-symbol",
+                                "premise": "toolchain-fact"},
+                     "controls": {"discriminating": false,
+                                  "withheld_because": symbol_cause}},
+                ]
+            })
+        };
+        let mine = |report: &serde_json::Value| -> Vec<Contradiction> {
+            reread_contradictions(report)
+                .contradictions
+                .into_iter()
+                .filter(|c| c.rule == RULE_MACRO_TWIN)
+                .collect()
+        };
+        assert!(
+            mine(&doc("on", true, "positive-silent")).is_empty(),
+            "the shape the pass publishes"
+        );
+        for (case, report, claim) in [
+            (
+                "a twin that did not discriminate",
+                doc("probe-invalid", false, "positive-silent"),
+                "no `cxx-stdlib-assertions` in this report is a measurement",
+            ),
+            (
+                "a twin withheld",
+                doc("indeterminate", true, "positive-silent"),
+                "no `cxx-stdlib-assertions` in this report is a measurement",
+            ),
+            (
+                "another cause",
+                doc("on", true, "negative-also-shows"),
+                "is not positive-silent",
+            ),
+        ] {
+            let found = mine(&report);
+            assert_eq!(found.len(), 1, "{case}: {found:?}");
+            assert_eq!(
+                found[0].property, "observations[cxx-assertions-symbol].gating",
+                "{case}"
+            );
+            assert!(
+                found[0].claims.iter().any(|c| c.contains(claim)),
+                "{case}: {found:?}"
+            );
+        }
     }
 
     #[test]
@@ -36062,6 +36259,7 @@ mod tests {
             ("scaffolding-unbuildable", InstrumentLimitation),
             ("signed-overflow-sanitized", InstrumentLimitation),
             ("stdlib-lacks-observable", Inapplicable),
+            ("stdlib-leaves-no-handler-symbol", ToolchainFact),
             ("subobject-bound-lost-in-wrapper", ToolchainFact),
             ("target-abi-contradicted", InstrumentLimitation),
             ("target-arch-contradicted", InstrumentLimitation),

@@ -86,6 +86,26 @@ ROW(flex, struct row_flex, tail)
  *since every row's own pointer is laundered and reads `(size_t)-1`. */
 static struct row_ctrl witness;
 
+/*The bound the build sets on each trailing spelling, `strict_flex_arrays.c`'s observable read in
+ *this build: each object is its struct with 32 bytes of declared storage after it, so a bounded
+ *member answers its own size and a flexible one the rest of the object. File-scope pointers, as
+ *there. */
+static union {
+    struct row_two s;
+    char storage[sizeof(struct row_two) + 32];
+} bound_two_object;
+static union {
+    struct row_one s;
+    char storage[sizeof(struct row_one) + 32];
+} bound_one_object;
+static union {
+    struct row_zero s;
+    char storage[sizeof(struct row_zero) + 32];
+} bound_zero_object;
+static struct row_two *bound_two;
+static struct row_one *bound_one;
+static struct row_zero *bound_zero;
+
 static __inline__ __attribute__((__always_inline__, __gnu_inline__, __artificial__)) size_t
 chard_bos1_in_wrapper(char *p)
 {
@@ -96,6 +116,19 @@ chard_bos1_in_wrapper(char *p)
 #define CHARD_GLIBC_WRAPPERS 1
 #else
 #define CHARD_GLIBC_WRAPPERS 0
+#endif
+/*glibc's settled fortify level and the optimization state, printed on the bound line from the
+ *program itself, so the reading that line decides rests on nothing else the run prints (the
+ *self-report section among it); -1 where no glibc settled a level. */
+#if defined(__GLIBC__) && defined(__USE_FORTIFY_LEVEL)
+#define CHARD_GLIBC_FORTIFY __USE_FORTIFY_LEVEL
+#else
+#define CHARD_GLIBC_FORTIFY -1
+#endif
+#ifdef __OPTIMIZE__
+#define CHARD_OPTIMIZED 1
+#else
+#define CHARD_OPTIMIZED 0
 #endif
 #if !defined(__fortify_use_clang)
 #define CHARD_CLANG_PATH "?"
@@ -158,6 +191,13 @@ int main(void)
            (unsigned long)__builtin_object_size(witness.head, 0),
            (unsigned long)chard_bos1_in_wrapper(witness.head), CHARD_GLIBC_WRAPPERS,
            CHARD_CLANG_PATH);
+    bound_two = &bound_two_object.s;
+    bound_one = &bound_one_object.s;
+    bound_zero = &bound_zero_object.s;
+    printf("CHARD-SFA-BOUND optimize=%d two=%ld one=%ld zero=%ld glibc_fortify=%d\n",
+           CHARD_OPTIMIZED, (long)__builtin_object_size(bound_two->tail, 1),
+           (long)__builtin_object_size(bound_one->tail, 1),
+           (long)__builtin_object_size(bound_zero->tail, 1), (int)CHARD_GLIBC_FORTIFY);
     /*The C library, where the build shows one with no subobject bound, which is what lets the
      *detector read a silent `ctrl` row as the library's rather than withhold it. musl defines no
      *macro naming itself; its internal `__NEED_*` guards are how `env::detect_libc` identifies it

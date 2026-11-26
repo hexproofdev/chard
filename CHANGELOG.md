@@ -122,6 +122,22 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `off` where 0.2.0 read `probe-invalid`: the older wording of the two warnings is read.
     Under gcc 4.2.4 `conversion-warns-on-narrowing` reads `probe-invalid` as before, and under
     gcc 4.0.3 both do.
+16. On glibc below fortify level 2, as `bare-optimized` builds where the compiler sets no
+    fortify level, expect `strict-flex-arrays-enforced` to read `off` where 0.2.0 read
+    `indeterminate` under `fortify-below-the-subobject-level`, where the build bounds no
+    trailing array. The probe now prints `CHARD-SFA-BOUND`, the sizes `strict-flex-arrays`
+    reads, from its own build. Where they give a level above 0, or the line is missing or
+    unanswered, the cell is withheld as before. A profile that defines `__USE_FORTIFY_LEVEL`
+    has it withheld under `macro-supplied-by-profile`. Under `measure --fail-on-missing` the
+    cell no longer counts as missing.
+17. Where a library's optimized build leaves no assertion handler symbol, as libstdc++ 11's
+    does under g++, expect `cxx-assertions-symbol` to read `unsupported` with `gating.rule`
+    `stdlib-leaves-no-handler-symbol` where 0.2.0 read `probe-invalid` under
+    `positive-silent`, in an optimized measured build with no handler symbol, beside a
+    `cxx-stdlib-assertions` measured over controls that discriminated. Under `bare`, an
+    unoptimized build, the cell reads `probe-invalid` as before. Under `measure
+    --fail-on-missing` the cell no longer counts as missing. Add the rule where a list of
+    rules is fixed.
 
 ## 0.2.0
 

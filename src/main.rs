@@ -2173,6 +2173,8 @@ fn measure(args: &MeasureArgs, ending: &mut Ending) -> Result<Closed> {
         &mut observations,
         &profile,
     ));
+    // A silent symbol check its run twin answers (`report::read_assertions_symbol_through_twin`).
+    report::read_assertions_symbol_through_twin(&mut observations);
 
     // The ratchet is derived before the rollup, because a non-monotone reading means
     // a probe is faulty and its rungs must not reach the matrix as measurements.

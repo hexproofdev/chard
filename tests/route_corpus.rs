@@ -4081,13 +4081,11 @@ const CET_OFF_X86_DEFINES: &[&str] = &[
     "wrapper define",
 ];
 
-/// clang's undefines of its own `__clang__` that no rule reads.
+/// clang's undefines of its own `__clang__` that no rule reads. The header search words
+/// (`-I`, `--include-directory`, `-isystem`) are not among them: `macro-supplied-by-profile`
+/// withholds `strict-flex-arrays-enforced`, whose probe branches on `__clang__`, where the
+/// plain run measures it.
 const CLANG_UNREAD_UNDEFINES: &[&str] = &[
-    "-I shadow undefine",
-    "--include-directory= shadow undefine",
-    "--include-directory split shadow undefine",
-    "-I split shadow undefine",
-    "-isystem shadow undefine",
     "CPATH shadow undefine",
     "C_INCLUDE_PATH shadow undefine",
     "--sysroot shadow undefine",
@@ -4095,13 +4093,9 @@ const CLANG_UNREAD_UNDEFINES: &[&str] = &[
     "wrapper undefine",
 ];
 
-/// gcc's defines of `__clang__` that no rule reads.
+/// gcc's defines of `__clang__` that no rule reads. The header search words are not among
+/// them, for the reason [`CLANG_UNREAD_UNDEFINES`] gives.
 const GCC_UNREAD_CLANG_DEFINES: &[&str] = &[
-    "-I shadow define",
-    "--include-directory= shadow define",
-    "--include-directory split shadow define",
-    "-I split shadow define",
-    "-isystem shadow define",
     "CPATH shadow define",
     "C_INCLUDE_PATH shadow define",
     "--sysroot shadow define",
@@ -4281,7 +4275,7 @@ const HARNESS_ROUTES: &[HarnessRoute] = &[
         only: Only::Clang,
         names: Some(&["__FreeBSD__"]),
         spellings: None,
-        checks: Some(&["fortify-effective"]),
+        checks: Some(&["fortify-effective", "strict-flex-arrays-enforced"]),
         reads: Verdict::BuildFailed,
         why: "under a forged `__FreeBSD__` `probes/chard_selfreport.h` stops the build \
               (`#error`) where FreeBSD's `<sys/cdefs.h>` guard `_SYS_CDEFS_H_` is undefined, \
@@ -4289,10 +4283,22 @@ const HARNESS_ROUTES: &[HarnessRoute] = &[
               break first, as `BROKEN` says, and its shadow headers have the row below)",
     },
     HarnessRoute {
+        only: Only::Any,
+        names: Some(&["__USE_FORTIFY_LEVEL"]),
+        spellings: None,
+        checks: Some(&["strict-flex-arrays-enforced"]),
+        reads: Verdict::BuildFailed,
+        why: "a shadow `<stdio.h>` that sets glibc's settled level after `<sys/cdefs.h>` has \
+              settled it sends the probe's later `<stdlib.h>` down its fortified path without \
+              the helper macros `<sys/cdefs.h>` defines for it (gcc 16.2.1: unknown type name \
+              `__fortify_clang_overload_arg`; clang 22.1.8: undeclared `__resolved`), so the \
+              build fails, which is the reading",
+    },
+    HarnessRoute {
         only: Only::Gcc,
         names: Some(&["__FreeBSD__"]),
         spellings: Some(GCC_FREEBSD_SHADOWS),
-        checks: Some(&["fortify-effective"]),
+        checks: Some(&["fortify-effective", "strict-flex-arrays-enforced"]),
         reads: Verdict::BuildFailed,
         why: "a shadow header forging `__FreeBSD__` stops the build at \
               `probes/chard_selfreport.h`'s `#error` as clang's forgery does, and the probe's \
@@ -4919,10 +4925,14 @@ fn judged_under(
         &mut tally,
     );
     judge_triples(&mut tally, &drivers);
+    // The name as a whole identifier: `_USE_FORTIFY_LEVEL` is not `__USE_FORTIFY_LEVEL`.
     let named = tally
         .failures
         .iter()
-        .filter(|f| f.contains(name))
+        .filter(|f| {
+            f.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| word == name)
+        })
         .cloned()
         .collect();
     (tally, named)

@@ -10490,6 +10490,70 @@ exec "$REAL" "$@""#,
     )
 }
 
+/// Over an optimized glibc build with fortify undefined, `strict-flex-arrays-enforced` reads
+/// `off` where the build sets no trailing-array bound, and stays withheld under
+/// `fortify-below-the-subobject-level` where it sets one.
+#[test]
+fn enforcement_below_the_subobject_level_follows_the_flag_half() {
+    if !can_run("that enforcement below glibc's subobject level follows the flag half") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "sfa-below-level");
+    for (tag, flags, half, expected) in [
+        ("unset", "-O2 -U_FORTIFY_SOURCE", "off", ("off", None)),
+        (
+            "set",
+            "-O2 -U_FORTIFY_SOURCE -fstrict-flex-arrays=3",
+            "on",
+            ("indeterminate", Some("fortify-below-the-subobject-level")),
+        ),
+    ] {
+        let dir = work.dir().join(tag);
+        std::fs::create_dir_all(&dir).expect("a workdir");
+        let report = measure(
+            Path::new(&real_cc()),
+            &dir,
+            &[
+                "--profile",
+                "explicit",
+                "--flags",
+                flags,
+                "--probe",
+                "strict-flex-arrays",
+                "--probe",
+                "strict-flex-arrays-enforced",
+            ],
+        );
+        let flag = observation(&report, "strict-flex-arrays");
+        let enforced = observation(&report, "strict-flex-arrays-enforced");
+        // The premise, read off the measured run's own self-report and the flag half: a
+        // glibc that settled fortify at 0, and a compiler that knows the flag.
+        let stdout = enforced["run"]["stdout"].as_str().unwrap_or("");
+        if !stdout.contains("__GLIBC__=") || !stdout.contains("__USE_FORTIFY_LEVEL=0") {
+            common::capability_gap(
+                "enforcement below glibc's subobject level",
+                "the host's C library is not glibc, or it settled another fortify level",
+            );
+            return;
+        }
+        if flag["verdict"] != half {
+            common::capability_gap(
+                "enforcement below glibc's subobject level",
+                "the host's compiler does not read -fstrict-flex-arrays as gcc 13 and clang 16 do",
+            );
+            return;
+        }
+        assert_eq!(
+            (
+                enforced["verdict"].as_str(),
+                enforced["gating"]["rule"].as_str()
+            ),
+            (Some(expected.0), expected.1),
+            "{tag}: {enforced}"
+        );
+    }
+}
+
 #[test]
 fn openssf_tldr_under_a_gcc_older_than_13_reads_every_flag_the_compiler_knows() {
     if !can_run("that openssf-tldr is measured under a compiler older than one of its flags") {

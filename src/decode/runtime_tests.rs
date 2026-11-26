@@ -4247,6 +4247,137 @@ fn a_glibc_build_below_fortify_two_names_the_rule() {
     );
 }
 
+/// The self-report of an optimized glibc build fortified at 0, as the enforcement probe
+/// prints it.
+const GLIBC_FORTIFY_0_REPORT: &str =
+    "CHARD-REPORT-V2\n__GLIBC__=2\n__USE_FORTIFY_LEVEL=0\nCHARD-REPORT-END\n";
+
+/// The enforcement detector over an optimized run below fortify 2, where every row survives,
+/// that printed `report` and then `bound` among its lines.
+fn below_fortify_two(report: &str, bound: &str) -> Detection {
+    let s = "survived";
+    let run = RunRecord {
+        stdout: format!(
+            "{report}optimize=yes\n\
+             CHARD-BOS main1=2 main0=32 wrap1=2 glibc_wrappers=0 clang_path=?\n\
+             {bound}libc=?\nrows=5\n"
+        ),
+        ..sfa_enforced_run([s, s, s, s, s])
+    };
+    sfa_enforced_detect(&run)
+}
+
+#[test]
+fn below_fortify_two_a_build_that_bounds_no_trailing_array_reads_off() {
+    let rule = |d: &Detection| d.rule.map(|r| r.rule().id);
+    // What gcc 16.2.1 and clang 22.1.8 print at -O2 with no -fstrict-flex-arrays and fortify
+    // undefined: each spelling answers the rest of its padded object, so no level bounds it.
+    let level_0 = "CHARD-SFA-BOUND optimize=1 two=36 one=36 zero=32 glibc_fortify=0";
+    for (case, report) in [
+        ("with the self-report", GLIBC_FORTIFY_0_REPORT),
+        // A build whose section was zeroed prints NULs where the report was, glued to the
+        // next line.
+        ("with the self-report blanked", "\0\0\0\0\0\0\0\0"),
+        ("with no self-report", ""),
+    ] {
+        let off = below_fortify_two(report, &format!("{level_0}\n"));
+        assert_eq!(
+            (off.outcome, rule(&off)),
+            (Outcome::Absent, None),
+            "{case}: {}",
+            off.observed
+        );
+        assert!(
+            off.observed
+                .contains(&format!("`{level_0}`: the build is optimized"))
+                && off.observed.contains("bounds no trailing array"),
+            "{case}: {}",
+            off.observed
+        );
+    }
+}
+
+#[test]
+fn below_fortify_two_a_bound_line_that_does_not_say_level_0_stays_withheld() {
+    use crate::report::gating_rule::FORTIFY_BELOW_SUBOBJECT_LEVEL;
+    let rule = |d: &Detection| d.rule.map(|r| r.rule().id);
+    for (case, bound) in [
+        (
+            "level 3",
+            "CHARD-SFA-BOUND optimize=1 two=2 one=1 zero=0 glibc_fortify=0\n",
+        ),
+        (
+            "level 2",
+            "CHARD-SFA-BOUND optimize=1 two=2 one=1 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "level 1",
+            "CHARD-SFA-BOUND optimize=1 two=2 one=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "no level",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=1 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "unanswered",
+            "CHARD-SFA-BOUND optimize=1 two=-1 one=-1 zero=-1 glibc_fortify=0\n",
+        ),
+        (
+            "zero missing",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=36 glibc_fortify=0\n",
+        ),
+        (
+            "one missing",
+            "CHARD-SFA-BOUND optimize=1 two=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "two missing",
+            "CHARD-SFA-BOUND optimize=1 one=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "unoptimized on the line",
+            "CHARD-SFA-BOUND optimize=0 two=36 one=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "no optimize field",
+            "CHARD-SFA-BOUND two=36 one=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "a size not a number",
+            "CHARD-SFA-BOUND optimize=1 two=x one=36 zero=32 glibc_fortify=0\n",
+        ),
+        (
+            "no fortify field",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=36 zero=32\n",
+        ),
+        (
+            "fortify at 2 on the line",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=36 zero=32 glibc_fortify=2\n",
+        ),
+        (
+            "no glibc on the line",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=36 zero=32 glibc_fortify=-1\n",
+        ),
+        (
+            "two lines",
+            "CHARD-SFA-BOUND optimize=1 two=36 one=36 zero=32 glibc_fortify=0\n\
+             CHARD-SFA-BOUND optimize=1 two=2 one=1 zero=0 glibc_fortify=0\n",
+        ),
+        ("no line", ""),
+    ] {
+        let held = below_fortify_two(GLIBC_FORTIFY_0_REPORT, bound);
+        assert_eq!(
+            (held.outcome, rule(&held)),
+            (
+                Outcome::Indeterminate,
+                Some(FORTIFY_BELOW_SUBOBJECT_LEVEL.id)
+            ),
+            "{case}: {}",
+            held.observed
+        );
+    }
+}
+
 #[test]
 fn a_frame_not_reused_names_the_rule() {
     use crate::report::gating_rule::FRAME_REUSE_DID_NOT_HOLD;
