@@ -78,6 +78,10 @@ pub const NOT_DECODER_SOURCES: &[(&str, &str)] = &[
         "replays recorded fixture evidence through the detectors for the test suite",
     ),
     (
+        "src/invocation.rs",
+        "reads whether the driver is a wrapper, evidence beside the toolchain no check reads",
+    ),
+    (
         "src/lib.rs",
         "declares the modules; a module it gains is a file this register must classify",
     ),

@@ -16820,6 +16820,10 @@ pub fn inputs_of(report: &Report) -> InputIdentity<'_> {
         // Where `driver` leads once its links are followed: evidence beside the path that
         // was run, which is the line below.
         driver_resolved: _,
+        // Where `driver` was found on `PATH`, and what its own listing shows of a wrapper:
+        // evidence beside the path that was run.
+        driver_search: _,
+        wrapper: _,
         cxx_driver,
         configure_args,
         config_files,
@@ -28135,6 +28139,8 @@ mod tests {
             target_triple: Some("x86_64-redhat-linux".to_owned()),
             driver: "gcc".to_owned(),
             driver_resolved: Some("/usr/bin/gcc".to_owned()),
+            driver_search: None,
+            wrapper: None,
             cxx_driver: Some("g++".to_owned()),
             configure_args: Some("--enable-default-pie".to_owned()),
             config_files: Vec::new(),

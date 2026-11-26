@@ -88,6 +88,14 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `link-inputs-unmatched-by-arms`, for `noexecstack`, `noexecstack-enforced`, `cet-marked` and
     the other checks of that rule; `listings.<probe>.link.arms.flags` is then the arms'
     selection without `-no-pie`.
+11. To label a report by the compiler as invoked, read three new keys of `toolchain`. Where
+    `--cc` gave a bare name, `driver_search` holds the index of the `PATH` entry `driver` was
+    found in (`entry`) and each file of its name on `PATH` once (`found`), the driver first.
+    `wrapper` names the driver behind a wrapper (`around`) and the compile command's words it
+    added (`added`), or why they could not be compared (`added_unread`); `wrapper_unread` says
+    why the listing could not tell whether the driver is a wrapper. A warning under the context
+    `toolchain.wrapper` says the compiler ran in a cleared environment and names `--env`. No
+    verdict moves, and `run.inputs_sha256` digests none of the three.
 
 ## 0.2.0
 

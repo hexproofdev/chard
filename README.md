@@ -30,7 +30,10 @@ uses the TL;DR flags of the [OpenSSF guide][openssf], and `explicit` measures th
 `--cxxflags` and `--ldflags` you give. A profile flag the compiler or linker refuses is left out
 of the measured builds and named in the report (`profile.rejected_flags`); [`DESIGN.md`](DESIGN.md)
 says which refused flags are kept. The compiler runs in a cleared environment; `--env
-NAME=VALUE` passes a variable through.
+NAME=VALUE` passes a variable through. A toolchain whose wrapper takes its defaults from the
+environment is measured as its users get it only with those variables passed; the report says
+where the driver is a wrapper (`toolchain.wrapper`), or why it could not tell
+(`toolchain.wrapper_unread`).
 
 In the table, `--` is off and `?` withheld; the letter says what a verdict rests on (`x` a run,
 `a` the artifact, `d` a diagnostic, `m` a macro). Without `--execution host` or `vm`, checks

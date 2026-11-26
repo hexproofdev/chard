@@ -213,6 +213,16 @@ pub struct Detected {
     /// `run.inputs_sha256` digests `driver`, the path that was run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_resolved: Option<String>,
+    /// Where `driver` was found on `PATH`, where `--cc` named it by a bare name. Evidence,
+    /// and not an input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_search: Option<DriverSearch>,
+    /// Whether the driver's own listing shows it to be a wrapper, and around what
+    /// ([`crate::invocation`]): `wrapper`, or `wrapper_unread` where that could not be
+    /// told, and neither key where the listing showed the compiler itself. Evidence, and
+    /// not an input.
+    #[serde(flatten)]
+    pub wrapper: Option<crate::invocation::Read>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cxx_driver: Option<String>,
     /// `gcc -v`'s "Configured with:" line; the provenance of every `bare`
@@ -607,6 +617,35 @@ fn find_on_path(name: &str, search_path: &OsStr) -> Option<PathBuf> {
         .find(|full| is_executable_file(full))
 }
 
+/// Every file named `name` on a `PATH`-shaped `search_path` that could be run, in order, each
+/// with the entry it is in, from 0, as `std::env::split_paths` divides it, and each file once:
+/// an entry that leads to a file an earlier one led to, through a repeated or linked
+/// directory, is passed over. The first is [`find_on_path`]'s.
+fn entries_on_path(name: &str, search_path: &OsStr) -> Vec<(usize, PathBuf)> {
+    let mut seen = std::collections::BTreeSet::new();
+    std::env::split_paths(search_path)
+        .map(|dir| dir.join(name))
+        .enumerate()
+        .filter(|(_, full)| is_executable_file(full))
+        .filter(|(_, full)| {
+            seen.insert(std::fs::canonicalize(full).unwrap_or_else(|_| full.clone()))
+        })
+        .collect()
+}
+
+/// Where a driver named by a bare name was found, as `toolchain.driver_search` publishes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DriverSearch {
+    /// Every file of the driver's name on `PATH` that could be run, once each, as `PATH`
+    /// spells its directory, in `PATH`'s order: the first is the driver, and a later one is
+    /// another file of the same name the first stands in front of. `PATH` itself is not
+    /// published.
+    pub found: Vec<String>,
+    /// The entry of `PATH` the driver was found in, from 0 among all its entries, divided at
+    /// `:`.
+    pub entry: usize,
+}
+
 /// Resolve a compiler name to an absolute path, searching `PATH` when it is not
 /// already one.
 ///
@@ -615,6 +654,15 @@ fn find_on_path(name: &str, search_path: &OsStr) -> Option<PathBuf> {
 /// Errors with a [`UserError`] when `name` is a bare name found nowhere on `PATH`, or a
 /// path to nothing or to something other than an executable regular file.
 pub fn resolve_driver(name: &str) -> Result<PathBuf> {
+    resolve_driver_searched(name).map(|(path, _)| path)
+}
+
+/// [`resolve_driver`], and where `name` is a bare name, where on `PATH` it was found.
+///
+/// # Errors
+///
+/// Errors as [`resolve_driver`] does.
+pub fn resolve_driver_searched(name: &str) -> Result<(PathBuf, Option<DriverSearch>)> {
     let candidate = Path::new(name);
     if candidate.components().count() > 1 {
         // One stat, read three ways: a path to nothing is the caller's, a stat that
@@ -639,15 +687,26 @@ pub fn resolve_driver(name: &str) -> Result<PathBuf> {
             )
             .into());
         }
-        return Ok(candidate.to_path_buf());
+        return Ok((candidate.to_path_buf(), None));
     }
-    find_on_path(name, &search_path()).ok_or_else(|| {
-        UserError::with_hint(
+    let found = entries_on_path(name, &search_path());
+    let Some((entry, full)) = found.first().cloned() else {
+        return Err(UserError::with_hint(
             format!("`{name}` not found on PATH"),
             "install the toolchain or pass --cc /path/to/compiler",
         )
-        .into()
-    })
+        .into());
+    };
+    Ok((
+        full,
+        Some(DriverSearch {
+            found: found
+                .iter()
+                .map(|(_, path)| path.display().to_string())
+                .collect(),
+            entry,
+        }),
+    ))
 }
 
 /// A regular file with an execute bit set for someone, read from metadata alone: the
@@ -4751,7 +4810,7 @@ fn resolved_path(path: &Path) -> Option<String> {
 /// macro dumps; they are retained as evidence.
 /// # Errors
 pub fn detect(driver_name: &str, work: &Path, emit_macros: bool) -> Result<Detected> {
-    let driver_path = resolve_driver(driver_name)?;
+    let (driver_path, driver_search) = resolve_driver_searched(driver_name)?;
 
     // The spawn's own io error stays the root, so `error::classify` reads its errno with the
     // driver named once, by `compile::capture`'s context.
@@ -4844,6 +4903,8 @@ pub fn detect(driver_name: &str, work: &Path, emit_macros: bool) -> Result<Detec
         target_triple,
         driver: driver_path.display().to_string(),
         driver_resolved: resolved_path(&driver_path),
+        driver_search,
+        wrapper: crate::invocation::read(kind, &driver_path),
         cxx_driver: cxx_driver_path.as_ref().map(|p| p.display().to_string()),
         configure_args,
         config_files,
@@ -8114,6 +8175,8 @@ mod tests {
             target_triple: None,
             driver: driver.display().to_string(),
             driver_resolved: None,
+            driver_search: None,
+            wrapper: None,
             cxx_driver: cxx_driver.as_ref().map(|p| p.display().to_string()),
             configure_args: None,
             config_files: Vec::new(),

@@ -13414,6 +13414,21 @@ const WOLFI_SELF_SPEC: &str = r"*self_spec:
 
 ";
 
+/// The words [`WOLFI_SELF_SPEC`] sets on a compile that names no `-O`, no
+/// `-fdelete-null-pointer-checks` and no `-fomit-frame-pointer`, as gcc hands them to `cc1`.
+const WOLFI_SELF_SPEC_WORDS: [&str; 10] = [
+    "-O2",
+    "-fhardened",
+    "-fzero-init-padding-bits=all",
+    "-Wno-error=hardened",
+    "-Wno-hardened",
+    "-fno-delete-null-pointer-checks",
+    "-fno-strict-overflow",
+    "-fno-strict-aliasing",
+    "-fno-omit-frame-pointer",
+    "-mno-omit-leaf-frame-pointer",
+];
+
 /// Wolfi's `gcc` is a script that runs the compiler behind it with `-specs openssf.spec`, and
 /// chard 0.2.0 withheld four cells of its gcc 16.2.0 in each of the three profiles: the
 /// negative control of each showed the observable, three under a word the spec set after the
@@ -13495,8 +13510,22 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
     }
 
     let mut read = 0;
+    let mut spec_words = WOLFI_SELF_SPEC_WORDS.to_vec();
+    spec_words.sort_unstable();
     for profile in ["bare", "bare-optimized", "openssf-tldr"] {
         let report = run(profile, &driver, profile);
+        // The record of the invocation names the driver behind the wrapper and each word the
+        // spec sets on an empty compile, the same under every profile.
+        let wrapper = &report["toolchain"]["wrapper"];
+        assert!(wrapper["around"].is_string(), "{profile}: {wrapper}");
+        let mut added: Vec<&str> = wrapper["added"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{profile}: the words added are read: {wrapper}"))
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        added.sort_unstable();
+        assert_eq!(added, spec_words, "{profile}: {wrapper}");
         for (check, _, negative, by) in cells {
             let cell = observation(&report, check);
             let at = format!("{profile} {check}");
@@ -13554,6 +13583,202 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
         }
     }
     assert_eq!(read, 12, "four cells in each of three profiles were read");
+}
+
+/// The words the adding wrapper below appends to every command line. gcc and clang hand both
+/// to the compile as written, a `-D` and its operand as two words the report joins.
+const WRAPPER_WORDS: [&str; 2] = ["-DCHARD_WRAPPED=1", "-Wno-unused"];
+
+/// `measure` of one probe through `cc`, a path or a name chard finds on `path`, which is the
+/// whole of chard's `PATH`.
+fn measure_invoked(cc: &OsStr, dir: &Path, path: &OsStr) -> Value {
+    std::fs::create_dir_all(dir).expect("a workdir for the run");
+    let output = Command::new(chard_binary())
+        .arg("measure")
+        .args(PROBE_DEADLINE)
+        .args(["-o", "-", "--probe", "stack-clash", "--cc"])
+        .arg(cc)
+        .arg("--workdir")
+        .arg(dir)
+        .env("PATH", path)
+        .output()
+        .expect("spawning chard");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "chard's output was not JSON ({e}): {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert!(report.get("error").is_none(), "{}", report["error"]);
+    assert_schema_valid(&dir.display().to_string(), &report);
+    report
+}
+
+/// The diagnostics a report raises under the context `toolchain.wrapper`.
+fn wrapper_warnings(report: &Value) -> Vec<&Value> {
+    report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["context"] == "toolchain.wrapper")
+        .collect()
+}
+
+/// The report records the driver as invoked, for gcc and for clang where each is on `PATH`.
+/// The compiler itself publishes neither `wrapper` nor `wrapper_unread`. A script in front of
+/// it reads as a wrapper around it, with the words it appends to the compile as `added`, and
+/// with none where it appends none, and raises the one warning that names `--env`. A script
+/// whose listing shows nothing, or exits 1, reads `wrapper_unread`, and raises no warning. A
+/// driver named by a bare name records the entry of `PATH` it was found in and each file of its
+/// name on `PATH` once, however often a directory is named.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the plain driver, three wrappers and the search, in one loop over two compilers"
+)]
+#[test]
+fn the_report_records_the_driver_as_invoked_and_what_a_wrapper_added() {
+    if !can_run("that the report records a wrapper in front of the compiler and what it added") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "invocation");
+    let host_path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["gcc", "clang"] {
+        let arm = format!("the record of a {name} driver as invoked");
+        // The host's PATH without a compiler cache's masquerade directory, whose entry is a
+        // wrapper itself and would stand where the plain driver is read.
+        let host_path = std::env::join_paths(std::env::split_paths(&host_path).filter(|dir| {
+            std::fs::canonicalize(dir.join(name))
+                .map_or(true, |real| real.file_name().is_none_or(|n| n != "ccache"))
+        }))
+        .expect("a PATH");
+        let Some(real) = resolved_on(&host_path, name) else {
+            common::capability_gap(&arm, &format!("no {name} on PATH"));
+            continue;
+        };
+        let resolved = std::fs::canonicalize(&real).expect("the compiler resolves");
+        if resolved.file_name().is_some_and(|n| n == "ccache") {
+            common::capability_gap(&arm, "it is a compiler cache's entry, itself a wrapper");
+            continue;
+        }
+        let dir = work.dir().join(name);
+        std::fs::create_dir_all(&dir).expect("a directory for the compiler's wrappers");
+        let real_text = real.display().to_string();
+        let script = |file: &str, body: &str| fake_driver_named(&dir, file, &real_text, body);
+        let measured = |cc: &Path, run: &str| {
+            measure_invoked(cc.as_os_str(), &dir.join(format!("run-{run}")), &host_path)
+        };
+
+        let plain = measured(&real, "plain");
+        let toolchain = &plain["toolchain"];
+        if toolchain["kind"] != name {
+            common::capability_gap(
+                &arm,
+                &format!("the {name} on PATH is {}", toolchain["kind"]),
+            );
+            continue;
+        }
+        for key in ["wrapper", "wrapper_unread", "driver_search"] {
+            assert!(toolchain[key].is_null(), "{name} {key}: {toolchain}");
+        }
+        assert!(wrapper_warnings(&plain).is_empty(), "{name}: {plain}");
+
+        let adds = script(
+            "adds",
+            &format!(r#"exec "$REAL" "$@" {}"#, WRAPPER_WORDS.join(" ")),
+        );
+        let passes = script("passes", r#"exec "$REAL" "$@""#);
+        for (run, wrapper, words) in [
+            ("adds", &adds, &WRAPPER_WORDS[..]),
+            ("passes", &passes, &[][..]),
+        ] {
+            let report = measured(wrapper, run);
+            let at = format!("{name} through {}", wrapper.display());
+            let record = &report["toolchain"]["wrapper"];
+            assert!(
+                report["toolchain"]["wrapper_unread"].is_null(),
+                "{at}: {record}"
+            );
+            let around = record["around"]
+                .as_str()
+                .expect("the driver behind is named");
+            assert_eq!(
+                std::fs::canonicalize(around).ok().as_ref(),
+                Some(&resolved),
+                "{at}: {record}"
+            );
+            let mut added: Vec<&str> = record["added"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{at}: the words added are read: {record}"))
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            added.sort_unstable();
+            let mut expected = words.to_vec();
+            expected.sort_unstable();
+            assert_eq!(added, expected, "{at}: {record}");
+            let warnings = wrapper_warnings(&report);
+            assert_eq!(warnings.len(), 1, "{at}: {warnings:?}");
+            assert!(
+                warnings[0]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains(around) && m.contains("--env")),
+                "{at}: {warnings:?}"
+            );
+        }
+
+        // A listing that shows nothing, and one that exits 1: neither tells, and neither reads
+        // as the compiler itself.
+        for (run, status) in [("hides", 0), ("fails", 1)] {
+            let tells_nothing = script(
+                run,
+                &format!(
+                    r#"case " $* " in *" -### "*) exit {status} ;; esac
+exec "$REAL" "$@""#
+                ),
+            );
+            let report = measured(&tells_nothing, run);
+            let toolchain = &report["toolchain"];
+            assert!(toolchain["wrapper"].is_null(), "{name} {run}: {toolchain}");
+            assert!(
+                toolchain["wrapper_unread"].is_string(),
+                "{name} {run}: {toolchain}"
+            );
+            assert!(
+                wrapper_warnings(&report).is_empty(),
+                "{name} {run}: {report}"
+            );
+        }
+
+        // A directory with no driver of the name, the wrappers' own twice, the second time
+        // through a link to it, and one more holding a second `adds` behind the first.
+        let empty = dir.join("empty");
+        let later = dir.join("later");
+        let linked = work.dir().join(format!("{name}-linked"));
+        std::fs::create_dir_all(&empty).expect("a directory with no driver");
+        std::fs::create_dir_all(&later).expect("a directory with a second driver");
+        std::os::unix::fs::symlink(&dir, &linked).expect("a link to the wrappers' directory");
+        let second = fake_driver_named(&later, "adds", &real_text, r#"exec "$REAL" "$@""#);
+        let searched = std::env::join_paths(
+            [empty, dir.clone(), dir.clone(), linked, later]
+                .into_iter()
+                .chain(std::env::split_paths(&host_path)),
+        )
+        .expect("a PATH");
+        let report = measure_invoked(OsStr::new("adds"), &dir.join("run-searched"), &searched);
+        let search = &report["toolchain"]["driver_search"];
+        assert_eq!(search["entry"], 1, "{name}: {search}");
+        assert_eq!(
+            search["found"],
+            serde_json::json!([adds.display().to_string(), second.display().to_string()]),
+            "{name}: {search}"
+        );
+        assert!(search["search_path"].is_null(), "{name}: {search}");
+        assert_eq!(
+            report["toolchain"]["driver"].as_str(),
+            adds.to_str(),
+            "{name}: {search}"
+        );
+    }
 }
 
 /// A word set after a negative control's is named on the arm that shows it, and what the

@@ -29,6 +29,7 @@ pub mod fingerprint;
 pub mod fixture;
 pub mod forced;
 pub mod guide;
+pub mod invocation;
 pub mod link_inputs;
 pub mod listings;
 pub mod matrix;

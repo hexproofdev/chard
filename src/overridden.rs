@@ -109,7 +109,7 @@ fn named_level(by: &str) -> Option<u8> {
 /// Errors, with the sentence saying so, where the listing holds no compile command, holds
 /// more than one (the arm's build runs one, and a listing naming several is not one this
 /// module reads), or its command ends at a `-D` or `-U` with no operand.
-fn compile_command(listing: &str) -> Result<(Vec<String>, bool), String> {
+pub(crate) fn compile_command(listing: &str) -> Result<(Vec<String>, bool), String> {
     let mut commands = listing
         .lines()
         .filter(|line| crate::link_inputs::is_command(line))

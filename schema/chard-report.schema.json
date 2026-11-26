@@ -481,6 +481,64 @@
           "type": "string",
           "description": "`driver` with every symbolic link followed, such as the cache behind a compiler cache's masquerade entry; a wrapper that is a file of its own resolves to itself. Evidence only: chard decides nothing by it, `run.inputs_sha256` digests `driver`, and it is absent where the path did not resolve."
         },
+        "driver_search": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "found",
+            "entry"
+          ],
+          "properties": {
+            "found": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              },
+              "description": "Every executable file of the name `--cc` gave on `PATH`, once each, in `PATH`'s order, joined to its directory as `PATH` spells it. The first is `driver`; a later one is another file of the same name that `driver` stands in front of. An entry that leads to a file an earlier entry led to, through a repeated or linked directory, is not listed again."
+            },
+            "entry": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The entry of `PATH` `driver` was found in, counted from 0 among all of its entries, divided at `:`."
+            }
+          },
+          "description": "Where `driver` was found, present exactly where `--cc` named it by a bare name and chard searched `PATH`. `PATH` itself is not published: no directory without a file of that name is named. Evidence only: chard decides nothing by it."
+        },
+        "wrapper": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "around",
+            "evidence"
+          ],
+          "properties": {
+            "around": {
+              "type": "string",
+              "description": "The driver behind `driver`, as the listing wrote it: for gcc the path its `-###` listing names as `COLLECT_GCC`, the driver that printed it; for clang the program its `-###` listing runs the `-cc1` compile with."
+            },
+            "added": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The words of the compile command `driver` lists for an empty compile (`-### -x c /dev/null -S -o /dev/null`) that the command `around` lists for the same compile does not hold as often, in the order listed, a `-D` or `-U` joined to its operand. Words as the compiler is handed them: an option standing for others, such as `-fhardened`, is not expanded. Empty where the wrapper added no word to the compile command in the environment it ran in. A word the wrapper removes or replaces does not show, beyond the replacing word itself. An option the driver consumes itself, such as `-specs=`, is not on the compile command; the files it read are in `config_files`. Never beside `added_unread`."
+            },
+            "added_unread": {
+              "type": "string",
+              "description": "Why the two compile commands could not be compared. Never beside `added`."
+            },
+            "evidence": {
+              "type": "string",
+              "description": "How the listing showed `around`."
+            }
+          },
+          "description": "`driver` is a wrapper: its own listing names `around`, another file than `driver` resolves to, and both print the same first line for `--version`. A compiler cache's masquerade entry is one by this reading; the key says what stands behind the driver and nothing of whether a wrapper hardens. A warning under the context `toolchain.wrapper` accompanies it: the compiler ran in a cleared environment, so a default the wrapper takes from the environment is not in the reading, and `--env` passes a variable. Read for `driver` alone, not `cxx_driver`. Evidence only: chard decides nothing by it, and `run.inputs_sha256` does not digest it. Absent where the listing showed the compiler itself, and never beside `wrapper_unread`."
+        },
+        "wrapper_unread": {
+          "type": "string",
+          "description": "Why the listing could not tell whether `driver` is a wrapper, for example: it did not exit 0, named no driver or more than one, named one by a relative name or by a path that does not resolve, named one that prints another first line for `--version`, or the toolchain is neither gcc nor clang. It says nothing of whether there is one. Never beside `wrapper`; neither key is present where the listing showed the compiler itself."
+        },
         "cxx_driver": {
           "type": "string"
         },

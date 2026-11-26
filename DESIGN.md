@@ -171,6 +171,32 @@ stack protector:
 
 Each check has a **polarity**: under `harden` presence is good, and under `weaken` it is bad.
 
+## The driver as invoked
+
+A report measures a compiler as it was invoked, and `toolchain` records the invocation, each
+part read from the driver itself. chard decides no verdict by these keys.
+
+- `driver` is the path run, and `driver_resolved` that path with its links followed.
+  Where `--cc` gave a bare name, `driver_search` holds the index of the entry of `PATH` the
+  driver was found in (`entry`) and every file of that name on `PATH`, once each and in order
+  (`found`), so another driver of the same name later on `PATH` shows. `PATH` itself is not
+  published.
+- `wrapper` says the driver is a wrapper around another driver (`around`). gcc's `-###` listing
+  names the driver that printed it (`COLLECT_GCC`); clang's names the program that runs its
+  `-cc1` compile. Where that is another file than the driver resolves to, and both print the
+  same `--version` line, the driver is a wrapper. A compiler cache's masquerade entry is one.
+  The key says what stands behind and nothing of whether a wrapper hardens.
+- `wrapper.added` lists the words of the compile command the wrapper lists for an empty compile
+  that the driver behind does not list, as the compiler is handed them. It is empty where the
+  wrapper added no word to that command; a word it removes or replaces does not show, beyond
+  the replacing word. `wrapper.added_unread` stands in its place where the two compile commands
+  could not be compared. The specs and configuration files a driver read are in `config_files`.
+- `wrapper_unread` says why the listing could not tell. It never means there is no wrapper.
+
+The compiler runs in a cleared environment, so a default a wrapper takes from the environment
+is not in the reading. Where the driver is a wrapper, a warning says so and names `--env`, which
+passes a variable through. No default changes: the environment stays cleared.
+
 ## One binary
 
 chard is a single Rust binary. The machine under test needs only the toolchain under test, with

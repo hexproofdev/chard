@@ -378,6 +378,10 @@ struct MeasureArgs {
     ldflags: Option<String>,
 
     /// A variable for the toolchain (repeatable).
+    ///
+    /// The compiler runs in a cleared environment. A toolchain whose wrapper takes its
+    /// defaults from the environment is measured as its users get it only with those
+    /// variables passed.
     #[arg(long = "env", value_name = "NAME=VALUE", allow_hyphen_values = true)]
     env: Vec<String>,
 
@@ -1967,6 +1971,25 @@ fn measure(args: &MeasureArgs, ending: &mut Ending) -> Result<Closed> {
                 toolchain.detected.config_files.join(", ")
             ),
             context: Some("toolchain.config_files".to_owned()),
+            rejection: None,
+        });
+    }
+    // A wrapper may take its defaults from the environment, which the compiler did not get.
+    if let Some(chard::invocation::Read::Wrapper(wrapper)) = &toolchain.detected.wrapper {
+        let passed = if args.env.is_empty() {
+            "but for PATH"
+        } else {
+            "but for PATH and the --env variables"
+        };
+        diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            message: format!(
+                "the driver is a wrapper around {}, and the compiler ran in an environment \
+                 cleared {passed}: a default the wrapper may take from another variable is not \
+                 in this reading, and --env NAME=VALUE passes one",
+                wrapper.around
+            ),
+            context: Some("toolchain.wrapper".to_owned()),
             rejection: None,
         });
     }

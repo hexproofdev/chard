@@ -298,8 +298,9 @@ pub(crate) fn under_named(flags: &[String], what: &str) -> String {
 /// words) and return the listing it printed to stderr, or the sentence saying why it is
 /// not one to read. `under` is the phrase naming those flags in the sentence, rendered by
 /// the caller through [`under`] or [`under_named`]. Shared with
-/// [`crate::compile_inputs::query`], [`crate::overridden::query`] and
-/// `toolchain::read_link_line`, so the four readers read a listing under one rule.
+/// [`crate::compile_inputs::query`], [`crate::overridden::query`],
+/// `toolchain::read_link_line`, [`crate::forced::behind`] and [`crate::invocation::read`], so
+/// every reader reads a listing under one rule.
 ///
 /// # Errors
 ///
