@@ -10203,6 +10203,142 @@ fn two_built_in_profile_flags_the_driver_lacks_are_both_removed() {
     assert_eq!(report["profile"]["cflags"], serde_json::json!(rest));
 }
 
+/// Each observation of `report` that carries `profile_flags_removed`, as its check and the
+/// flags it names, by check.
+fn marked(report: &Value) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = report["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .filter(|o| o.get("profile_flags_removed").is_some())
+        .map(|o| {
+            let flags = o["profile_flags_removed"]
+                .as_array()
+                .unwrap_or_else(|| panic!("profile_flags_removed is a list: {o}"))
+                .iter()
+                .map(|f| f.as_str().unwrap_or("").to_owned())
+                .collect();
+            (o["check"].as_str().unwrap_or("").to_owned(), flags)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// What `check`'s control triple in `report` showed and whether it licensed a verdict: the
+/// three arms' outcomes, `discriminating` and `withheld_because`.
+fn triple(report: &Value, check: &str) -> [Value; 5] {
+    let controls = &observation(report, check)["controls"];
+    [
+        controls["positive"]["outcome"].clone(),
+        controls["negative"]["outcome"].clone(),
+        controls["regime_negative"]["outcome"].clone(),
+        controls["discriminating"].clone(),
+        controls["withheld_because"].clone(),
+    ]
+}
+
+#[test]
+fn a_check_the_guide_lists_under_a_removed_flag_names_it_and_reads_as_the_line_without() {
+    if !can_run("that a check the guide lists under a removed flag names the flag") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "removed-flag-marked");
+    // As gcc before 4.9: `-fstack-protector-strong` is refused and `-fstack-protector-all`,
+    // which the controls of two of the flag's three checks force, is taken.
+    let strong = "-fstack-protector-strong";
+    let driver = refusing_driver(work.dir(), &[strong, "-fchard-no-such-flag"]);
+    // The guide's row for the flag names these three checks. `ssp-covers-small-arrays` reads
+    // the stack protector too, and the guide lists it under `-fstack-protector` alone.
+    let probes = [
+        "toolchain-macros",
+        "link-defaults",
+        "stack-canary",
+        "ssp-small-array",
+        "ssp-function-map",
+    ];
+    let selection: Vec<&str> = probes.iter().flat_map(|p| ["--probe", p]).collect();
+    let under_the_flag: Vec<(String, Vec<String>)> =
+        ["canary-emitted", "ssp-level", "ssp-level-emitted"]
+            .iter()
+            .map(|check| ((*check).to_owned(), vec![strong.to_owned()]))
+            .collect();
+    let measure = |tag: &str, profile: &[&str]| {
+        let dir = work.dir().join(tag);
+        std::fs::create_dir_all(&dir).expect("a workdir");
+        let mut args = profile.to_vec();
+        args.extend(&selection);
+        let (status, report) = measure_with_status(&driver, &dir, &args);
+        assert_eq!(status, Some(0), "{tag}: a published report exits 0");
+        report
+    };
+
+    // The built-in profile: the three checks name the flag, and no other check names any.
+    let report = measure("tldr", &["--profile", "openssf-tldr"]);
+    let found = removed(&report);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["flag"], strong);
+    assert!(
+        report["observations"]
+            .as_array()
+            .is_some_and(|all| all.len() > 20),
+        "the checks outside the flag's row were selected too: {}",
+        report["coverage"]
+    );
+    assert_eq!(marked(&report), under_the_flag);
+
+    // The check whose control forces the flag reads the toolchain's fact; the two whose
+    // controls force `-fstack-protector-all` are measured.
+    let level = observation(&report, "ssp-level");
+    assert_eq!(level["verdict"], "unsupported", "{level}");
+    assert_eq!(level["gating"]["rule"], "flag-unknown-to-driver", "{level}");
+    for check in ["canary-emitted", "ssp-level-emitted"] {
+        let o = observation(&report, check);
+        assert!(
+            matches!(o["verdict"].as_str(), Some("on" | "off" | "partial")),
+            "{check} is measured without the flag: {o}"
+        );
+        assert_eq!(
+            o["controls"]["positive"]["flags"],
+            serde_json::json!(["-fstack-protector-all"]),
+            "{check}: {o}"
+        );
+    }
+
+    // The key moves no verdict, level, gating or triple: every cell reads what the line
+    // without the flag reads, given as the operator's, where no cell names a flag.
+    let rest: Vec<String> = openssf_tldr_line(&report)
+        .into_iter()
+        .filter(|word| word != strong)
+        .collect();
+    let line = rest.join(" ");
+    let without = measure("rest", &["--profile", "explicit", "--flags", line.as_str()]);
+    assert!(without["profile"]["rejected_flags"].is_null());
+    assert!(marked(&without).is_empty(), "{:?}", marked(&without));
+    assert_eq!(readings(&report), readings(&without));
+    for (check, _) in &under_the_flag {
+        assert_eq!(triple(&report, check), triple(&without, check), "{check}");
+    }
+
+    // An explicit profile is matched by the guide's spelling of the flag, and a removed
+    // flag the guide does not name marks no check.
+    let explicit = measure(
+        "explicit",
+        &[
+            "--profile",
+            "explicit",
+            "--flags",
+            "-O2 -fchard-no-such-flag -fstack-protector-strong",
+        ],
+    );
+    let flags: Vec<Value> = removed(&explicit)
+        .iter()
+        .map(|r| r["flag"].clone())
+        .collect();
+    assert_eq!(flags, ["-fchard-no-such-flag", strong]);
+    assert_eq!(marked(&explicit), under_the_flag);
+}
+
 #[test]
 fn two_rejected_flags_are_two_diagnostics_in_a_fixed_order_and_none_is_none() {
     if !can_run("that two rejected flags give two diagnostics in a fixed order") {

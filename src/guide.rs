@@ -86,6 +86,29 @@ pub struct Row {
     pub note: &'static str,
 }
 
+impl Row {
+    /// Whether `word`, one word of a build's line, is the guide's spelling of this row's
+    /// flag: a word of the cell (`-pie` of `-fPIE -pie`), or, where the cell's word ends at
+    /// the placeholder taken out of it (`-Wl,-rpath,`, `--param=ssp-buffer-size=`), that
+    /// word followed by a value.
+    #[must_use]
+    pub fn spells(&self, word: &str) -> bool {
+        self.flag.split_whitespace().any(|cell| {
+            cell == word
+                || (cell.ends_with(['=', ',']) && word.len() > cell.len() && word.starts_with(cell))
+        })
+    }
+}
+
+/// Whether a row of [`INVENTORY`] that spells `word` ([`Row::spells`]) names `check` among
+/// the checks that read it.
+#[must_use]
+pub fn lists_under(word: &str, check: &str) -> bool {
+    INVENTORY.iter().any(|row| {
+        row.spells(word) && matches!(row.reads, Reads::Checks(ids) if ids.contains(&check))
+    })
+}
+
 /// Why an addendum flag is not in the profile.
 const NOT_CARRIED: &str =
     "the profile carries the block and the executables and architecture rows only";
@@ -981,8 +1004,72 @@ pub const INVENTORY: &[Row] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{ADDENDUM_WHEN, BEYOND_THE_GUIDE, Carried, INVENTORY, Place, Reads};
+    use super::{ADDENDUM_WHEN, BEYOND_THE_GUIDE, Carried, INVENTORY, Place, Reads, lists_under};
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_word_of_a_line_is_listed_under_the_row_that_spells_it() {
+        let corpus: Vec<&str> = crate::probe::CORPUS
+            .iter()
+            .flat_map(|p| p.checks)
+            .map(|c| c.id)
+            .collect();
+        let listed = |word: &str| -> Vec<&str> {
+            corpus
+                .iter()
+                .copied()
+                .filter(|id| lists_under(word, id))
+                .collect::<BTreeSet<&str>>()
+                .into_iter()
+                .collect()
+        };
+        // The row's flag, and every check the row names and no other.
+        assert_eq!(
+            listed("-fstack-protector-strong"),
+            ["canary-emitted", "ssp-level", "ssp-level-emitted"]
+        );
+        // A variant's row is its own: `-fstack-protector` names a fourth check.
+        assert_eq!(
+            listed("-fstack-protector"),
+            [
+                "canary-emitted",
+                "ssp-covers-small-arrays",
+                "ssp-level",
+                "ssp-level-emitted"
+            ]
+        );
+        // Each word of a cell of two.
+        assert_eq!(listed("-pie"), ["pie", "pie-macro"]);
+        assert_eq!(listed("-fPIE"), ["pie", "pie-macro"]);
+        // Two rows that name one check.
+        assert_eq!(
+            listed("-Wl,-z,now"),
+            ["relro", "relro-no-pie", "relro-shared-object"]
+        );
+        // A cell that ends at its placeholder takes a value.
+        assert_eq!(listed("-Wl,-rpath,/opt/lib"), ["rpath-absent"]);
+        assert_eq!(
+            listed("--param=ssp-buffer-size=4"),
+            ["ssp-covers-small-arrays"]
+        );
+        // A row no check reads, by its placeholder; a flag with a row of its own beside it.
+        assert_eq!(listed("-Werror=vla"), [] as [&str; 0]);
+        assert_eq!(
+            listed("-Werror=format-security"),
+            ["format-security-is-error"]
+        );
+        // No row: a flag the guide does not name, a prefix of one it does, the negative of
+        // one, and a cell that ends at no placeholder followed by a value.
+        for word in [
+            "-fchard-no-such-flag",
+            "-fstack-protector-stron",
+            "-fno-stack-protector",
+            "-fstack-protector-strong=1",
+            "",
+        ] {
+            assert!(listed(word).is_empty(), "{word:?} is listed");
+        }
+    }
 
     #[test]
     fn both_rwx_segment_rows_name_the_check_that_reads_the_flags() {

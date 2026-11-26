@@ -2165,6 +2165,12 @@ pub struct Observation {
     /// the failure is not about this check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_rejection: Option<String>,
+    /// The flags of [`Profile::rejected_flags`] the guide lists this check under
+    /// ([`crate::measure::removed_flags_read_by`]): the measured build was made without
+    /// them, so the verdict, whatever it is, is the reading of a shorter line than the
+    /// profile was given. Empty on a check the guide lists under no removed flag.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profile_flags_removed: Vec<String>,
     /// The structured decoder's reading of each arm beside the prose decoder's, present only
     /// under `--structured-diagnostics` on a check [`crate::probe::DIAG_NEEDLES`] names. The
     /// verdict is the prose decoder's either way.
@@ -19282,6 +19288,7 @@ mod tests {
             controls: None,
             gating: None,
             build_rejection: None,
+            profile_flags_removed: Vec::new(),
             structured_diagnostics: None,
             notes: String::new(),
         }
@@ -24418,6 +24425,7 @@ mod tests {
             controls: None,
             gating: None,
             build_rejection: None,
+            profile_flags_removed: Vec::new(),
             structured_diagnostics: None,
             notes: String::new(),
         }

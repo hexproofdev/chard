@@ -1062,6 +1062,7 @@ fn composites_over_the_withheld_marking(
         controls: Some(controls),
         gating: None,
         build_rejection: None,
+        profile_flags_removed: Vec::new(),
         structured_diagnostics: None,
         notes: String::new(),
     };

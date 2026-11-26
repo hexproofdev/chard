@@ -1281,15 +1281,43 @@ pub fn blank_observation(probe: &Probe, check: &Check, verdict: Verdict) -> Obse
         controls: None,
         gating: None,
         build_rejection: None,
+        profile_flags_removed: Vec::new(),
         structured_diagnostics: None,
         notes: check.notes.to_owned(),
     }
+}
+
+/// The flags of [`Profile::rejected_flags`] that the guide lists `check` under
+/// ([`crate::guide::lists_under`]), among those taken out of a list a `lang` build carries
+/// ([`profile_flags_for`]): each once, in the order of `rejected_flags`. The published
+/// `profile_flags_removed` of every observation of `check`, whatever its verdict: the
+/// measured build was made without a flag the check reads, so the cell is the reading of a
+/// shorter line than the profile was given.
+#[must_use]
+pub fn removed_flags_read_by(profile: &Profile, lang: Lang, check: &str) -> Vec<String> {
+    use report::RejectedFlag;
+    let own = match lang {
+        Lang::Cxx if !profile.cxxflags.is_empty() => RejectedFlag::CXXFLAGS,
+        _ => RejectedFlag::CFLAGS,
+    };
+    let mut flags: Vec<String> = Vec::new();
+    for rejected in &profile.rejected_flags {
+        if (rejected.list == own || rejected.list == RejectedFlag::LDFLAGS)
+            && !flags.contains(&rejected.flag)
+            && crate::guide::lists_under(&rejected.flag, check)
+        {
+            flags.push(rejected.flag.clone());
+        }
+    }
+    flags
 }
 
 /// Measure one probe: gather its evidence once, then decide each of its checks.
 pub fn run_probe(driver: &Driver<'_>, probe: &Probe, ctx: &Conditions<'_>) -> ProbeOutcome {
     let mut outcome = measure_probe(driver, probe, ctx);
     for observation in &mut outcome.observations {
+        observation.profile_flags_removed =
+            removed_flags_read_by(ctx.profile, probe.lang, &observation.check);
         publish(observation, driver.workdir);
     }
     for diagnostic in &mut outcome.diagnostics {
@@ -5681,6 +5709,151 @@ mod tests {
             serde_json::to_value(&profile).expect("serializes")["rejected_flags"].is_null(),
             "a profile taken whole publishes no list"
         );
+    }
+
+    const STRONG: &str = "-fstack-protector-strong";
+    const ASSERTIONS: &str = "-D_GLIBCXX_ASSERTIONS";
+
+    /// A profile of both flags above and three link flags, with `cxxflags` as its C++ list,
+    /// less `taken`, each a list and a flag a driver refused.
+    fn profile_less(cxxflags: &[&str], taken: &[(&'static str, &str)]) -> Profile {
+        let words =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|w| (*w).to_owned()).collect() };
+        let taken: Vec<report::RejectedFlag> = taken
+            .iter()
+            .map(|(list, flag)| report::RejectedFlag {
+                list,
+                flag: (*flag).to_owned(),
+                tool: "cc".to_owned(),
+                line: format!("cc: error: unrecognized command-line option '{flag}'"),
+            })
+            .collect();
+        Profile {
+            id: "explicit:0123456789ab".to_owned(),
+            flags_source: "user".to_owned(),
+            cflags: words(&["-O2", STRONG, ASSERTIONS]),
+            cxxflags: words(cxxflags),
+            ldflags: words(&["-Wl,-z,relro", "-Wl,-z,now", "-Wl,--no-such-option"]),
+            toolchain_note: None,
+            rejected_flags: Vec::new(),
+            compiler_environment: compile::CompilerEnvironment::of_this_run(),
+        }
+        .without(&taken)
+    }
+
+    #[test]
+    fn a_removed_flag_marks_the_checks_the_guide_lists_under_it() {
+        use report::RejectedFlag;
+        let none: [&str; 0] = [];
+        // One list for both languages: a C flag out of it is out of every build.
+        let shared = profile_less(
+            &[],
+            &[
+                (RejectedFlag::CFLAGS, STRONG),
+                (RejectedFlag::CFLAGS, ASSERTIONS),
+                (RejectedFlag::LDFLAGS, "-Wl,-z,now"),
+                (RejectedFlag::LDFLAGS, "-Wl,--no-such-option"),
+                (RejectedFlag::LDFLAGS, "-Wl,-z,relro"),
+            ],
+        );
+        for check in ["ssp-level", "ssp-level-emitted", "canary-emitted"] {
+            assert_eq!(removed_flags_read_by(&shared, Lang::C, check), [STRONG]);
+        }
+        assert_eq!(
+            removed_flags_read_by(&shared, Lang::Cxx, "cxx-stdlib-assertions"),
+            [ASSERTIONS]
+        );
+        assert_eq!(
+            removed_flags_read_by(&shared, Lang::C, "relro"),
+            ["-Wl,-z,now", "-Wl,-z,relro"],
+            "each flag the guide lists the check under, in the profile's order, and no other"
+        );
+        for check in ["pie", "fortify-effective", "ssp-covers-small-arrays"] {
+            assert_eq!(
+                removed_flags_read_by(&shared, Lang::C, check),
+                none,
+                "{check} is listed under none of them"
+            );
+        }
+        assert_eq!(
+            removed_flags_read_by(&profile_less(&[], &[]), Lang::C, "canary-emitted"),
+            none,
+            "a profile taken whole marks nothing"
+        );
+    }
+
+    #[test]
+    fn a_removed_flag_marks_only_the_builds_whose_list_lost_it() {
+        use report::RejectedFlag;
+        let none: [&str; 0] = [];
+        // The languages the corpus builds these checks in, which the reading turns on.
+        for (check, lang) in [
+            ("canary-emitted", Lang::C),
+            ("relro", Lang::C),
+            ("cxx-stdlib-assertions", Lang::Cxx),
+        ] {
+            assert_eq!(
+                probe::probe_of_check(check).map(|p| p.lang),
+                Some(lang),
+                "{check}"
+            );
+        }
+        // A C++ list of its own: each language's builds lost what its own list lost, and
+        // both lost the link flags.
+        let own = ["-O2", STRONG, ASSERTIONS];
+        let c_only = profile_less(
+            &own,
+            &[
+                (RejectedFlag::CFLAGS, STRONG),
+                (RejectedFlag::CFLAGS, ASSERTIONS),
+                (RejectedFlag::LDFLAGS, "-Wl,-z,now"),
+            ],
+        );
+        assert_eq!(
+            removed_flags_read_by(&c_only, Lang::C, "canary-emitted"),
+            [STRONG]
+        );
+        assert_eq!(
+            removed_flags_read_by(&c_only, Lang::Cxx, "cxx-stdlib-assertions"),
+            none,
+            "the C++ builds were handed the flag"
+        );
+        assert_eq!(
+            removed_flags_read_by(&c_only, Lang::Cxx, "relro"),
+            ["-Wl,-z,now"]
+        );
+        let cxx_only = profile_less(
+            &own,
+            &[
+                (RejectedFlag::CXXFLAGS, STRONG),
+                (RejectedFlag::CXXFLAGS, ASSERTIONS),
+            ],
+        );
+        assert_eq!(
+            removed_flags_read_by(&cxx_only, Lang::C, "canary-emitted"),
+            none,
+            "the C builds were handed the flag"
+        );
+        assert_eq!(
+            removed_flags_read_by(&cxx_only, Lang::Cxx, "cxx-stdlib-assertions"),
+            [ASSERTIONS]
+        );
+        // Taken out of two lists one build carries: named once.
+        let both = profile_less(
+            &own,
+            &[
+                (RejectedFlag::CFLAGS, STRONG),
+                (RejectedFlag::LDFLAGS, STRONG),
+                (RejectedFlag::CXXFLAGS, STRONG),
+            ],
+        );
+        assert_eq!(both.rejected_flags.len(), 3);
+        for lang in [Lang::C, Lang::Cxx] {
+            assert_eq!(
+                removed_flags_read_by(&both, lang, "canary-emitted"),
+                [STRONG]
+            );
+        }
     }
 
     #[test]

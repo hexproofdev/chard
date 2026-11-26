@@ -2136,6 +2136,58 @@ fn the_witness_source_vocabulary_matches_the_code() {
     }
 }
 
+/// A flag the guide names, refused as a compiler older than it refuses it: the check the
+/// guide lists under it names the flag, and the report conforms.
+#[test]
+fn a_check_naming_a_removed_profile_flag_conforms() {
+    if !can_run("that a check naming a removed profile flag conforms") {
+        return;
+    }
+    let work = common::Work::new("schema", "removed-guide-flag");
+    let real = match Command::new("sh").args(["-c", "command -v cc"]).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        _ => cannot_run("no C compiler to proxy to"),
+    };
+    let cc = common::executable(
+        &work.dir().join("fakecc"),
+        &format!(
+            r#"for a in "$@"; do
+  if [ "$a" = -fstack-protector-strong ]; then
+    echo "fakecc: error: unrecognized command-line option '$a'" >&2
+    exit 1
+  fi
+done
+exec '{real}' "$@""#
+        ),
+    );
+    let report = report_for(
+        "explicit",
+        &[
+            "--cc",
+            &cc.display().to_string(),
+            "--flags",
+            "-O2 -fstack-protector-strong",
+            "--probe",
+            "stack-canary",
+        ],
+        work.dir(),
+    );
+    assert_conforms(&report, "a removed flag the guide names");
+    let named: Vec<&Value> = report["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .filter(|o| o["check"] == "canary-emitted")
+        .map(|o| &o["profile_flags_removed"])
+        .collect();
+    assert_eq!(
+        named,
+        [&serde_json::json!(["-fstack-protector-strong"])],
+        "{}",
+        report["profile"]
+    );
+}
+
 #[test]
 fn a_report_naming_rejected_profile_flags_conforms() {
     if !can_run("that a report naming rejected profile flags conforms") {
@@ -2197,6 +2249,14 @@ fn a_report_naming_rejected_profile_flags_conforms() {
         2,
         "{}",
         report["diagnostics"]
+    );
+    assert!(
+        report["observations"]
+            .as_array()
+            .expect("observations")
+            .iter()
+            .all(|o| o.get("profile_flags_removed").is_none()),
+        "the guide names neither flag, so no check names one"
     );
 
     // The same flags as halves of pairs the driver reads together: the line is left as

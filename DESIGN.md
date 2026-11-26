@@ -103,6 +103,21 @@ The line is left as given, and its builds read `build-failed`, where:
 - every word of `--cxxflags` is refused, since an empty list means the C flags;
 - the line still does not build without the refused words.
 
+**A check the guide lists under a removed flag says so.** The guide's inventory lists
+`ssp-level`, `canary-emitted` and `ssp-level-emitted` under `-fstack-protector-strong`, and the
+controls of the last two force `-fstack-protector-all`. Under a compiler that refuses `-strong`
+and takes `-all`, those two read the line without the flag: `off`, or what the compiler protects
+by default. That is true of the line as built, and it is not the reading of the profile the
+column names. `ssp-level`, whose control forces `-strong`, reads `unsupported`. So every check
+the guide lists under a flag removed from a list its builds carry names the flag in its
+observation's `profile_flags_removed`, whatever its verdict, a check withheld before any build
+among them.
+The key changes no verdict and no control. An explicit profile's flag is matched by the guide's
+spelling of it, and a flag the guide does not name marks no check. A check the guide lists
+elsewhere can read a removed flag and carries no key: `ssp-covers-small-arrays` reads `off`
+without `-fstack-protector-strong`. `profile.rejected_flags` is the list of what the run was
+made without.
+
 ## Four observation channels
 
 | channel | reads | examples |

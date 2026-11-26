@@ -3794,6 +3794,15 @@
           "description": "Present on `build-failed` where the toolchain refused a flag the profile supplied, so the failure is not this check's: a line on which the tool said it did not recognise something names a flag chard passed from the profile. It quotes the build's first such line, and the `profile-flag-rejected` diagnostics name each flag refused on a later one.",
           "minLength": 1
         },
+        "profile_flags_removed": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Present where a profile flag the OpenSSF guide lists this check under was taken out of the line: each `flag` of `profile.rejected_flags`, once and in that list's order, that was taken out of a list this check's builds carry (`ldflags`, and `cflags`, or `cxxflags` for a C++ probe under a profile that has that list) and that a row of the guide, at the revision chard transcribes, names this check under. A flag is matched by the guide's spelling of it: a word of the row's cell, or, where the guide writes a placeholder, the cell's word followed by a value (`-Wl,-rpath,`, `--param=ssp-buffer-size=`). The verdict, the level and the controls are not changed by it: they are what the line without the flag reads. That is `unsupported` where the check's own control forces the flag and the driver refuses it there too, and a measurement where the control forces another flag, as `canary-emitted` and `ssp-level-emitted` force `-fstack-protector-all` and so read `off`, or the compiler's own default, under a compiler that refuses `-fstack-protector-strong`. A check withheld before any build, as one `arch-gated`, carries the key too and has no build to read. Absent on a check the guide lists under none of the removed flags, though such a check can read one: `ssp-covers-small-arrays` reads `off` without `-fstack-protector-strong` and carries no key. `profile.rejected_flags` names every flag the run was made without."
+        },
         "notes": {
           "type": "string"
         }

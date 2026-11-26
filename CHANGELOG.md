@@ -69,6 +69,14 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    `controls.positive`, `negative` and `regime_negative` are built by the driver behind the
    wrapper, which each one's `build.argv` names. A cell reads `probe-invalid` as before where
    gcc's listing names no other driver, or the driver it names shows the observable too.
+9. Where `profile.rejected_flags` is present, read `profile_flags_removed` on an observation
+   before taking its verdict as the profile's: it names each flag removed from a list the
+   check's builds carry that the OpenSSF guide lists the check under. Under a compiler that
+   refuses `-fstack-protector-strong`, `canary-emitted` and `ssp-level-emitted` read the line
+   without it, as in entry 2, and carry the flag there, as `ssp-level` does, whose control
+   forces the flag and reads `unsupported`. A check the guide lists under another flag carries
+   no key though it may read the removed one, as `ssp-covers-small-arrays` does. No verdict
+   moves.
 
 ## 0.2.0
 
