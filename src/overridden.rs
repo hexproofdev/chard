@@ -152,6 +152,45 @@ pub(crate) fn compile_command(listing: &str) -> Result<(Vec<String>, bool), Stri
 /// the protector.
 pub fn read(listing: &str, control: &[&str]) -> Result<Option<Overridden>, String> {
     let (command, clang) = compile_command(listing)?;
+    each(&command, clang, control)
+        .into_iter()
+        .next()
+        .transpose()
+}
+
+/// Every setting of an arm whose own flags are `control` that the compile command of
+/// `listing` sets otherwise, in the arm's order: [`read`]'s finding first, then the ones it
+/// stops before. Empty where the listing cannot be read, and cut at an option that cannot be.
+#[must_use]
+pub fn read_every(listing: &str, control: &[&str]) -> Vec<Overridden> {
+    let Ok((command, clang)) = compile_command(listing) else {
+        return Vec::new();
+    };
+    each(&command, clang, control)
+        .into_iter()
+        .map_while(Result::ok)
+        .collect()
+}
+
+/// Whether `a` and `b` are one `-f` switch and its negation, `-fNAME` and `-fno-NAME`.
+fn negates(a: &str, b: &str) -> bool {
+    fn switch(word: &str) -> Option<(bool, &str)> {
+        let body = word.strip_prefix("-f")?;
+        Some(
+            body.strip_prefix("no-")
+                .map_or((false, body), |name| (true, name)),
+        )
+    }
+    matches!(
+        (switch(a), switch(b)),
+        (Some((negated, name)), Some((other, same))) if negated != other && name == same
+    )
+}
+
+/// What `command` shows of each option an arm's `control` sets, in the arm's order: a finding
+/// for each it sets otherwise, and, last, the error an option could not be read for.
+fn each(command: &[String], clang: bool, control: &[&str]) -> Vec<Result<Overridden, String>> {
+    let mut out = Vec::new();
     let mut seen = Vec::new();
     for word in control {
         let Some(option) = option_of(word) else {
@@ -169,18 +208,23 @@ pub fn read(listing: &str, control: &[&str]) -> Result<Option<Overridden>, Strin
             continue;
         };
         // Where the command holds the arm's setting, a last word that differs stands after
-        // it, the setting being itself a word of the option.
+        // it, the setting being itself a word of the option. gcc's driver hands the compiler
+        // only the later of a switch and its negation, so a command whose last word negates
+        // a setting it does not hold was handed that word after the arm's.
         if let Some(last) = command
             .iter()
             .rev()
             .find(|w| option_of(w).as_ref() == Some(&option))
             && last != setting
-            && (command.iter().any(|w| w == setting) || (clang && option.starts_with("-f")))
+            && (command.iter().any(|w| w == setting)
+                || (clang && option.starts_with("-f"))
+                || negates(setting, last))
         {
-            return Ok(Some(Overridden {
+            out.push(Ok(Overridden {
                 flag: (*setting).to_owned(),
                 by: last.clone(),
             }));
+            continue;
         }
         if clang
             && let Some(asked) = clang_protector_level(setting)
@@ -191,17 +235,41 @@ pub fn read(listing: &str, control: &[&str]) -> Result<Option<Overridden>, Strin
         {
             let by = format!("-stack-protector {level}");
             let Some(resolved) = named_level(&by) else {
-                return Err(format!("the compile command names {by}, which is no level"));
+                out.push(Err(format!(
+                    "the compile command names {by}, which is no level"
+                )));
+                break;
             };
             if resolved != asked {
-                return Ok(Some(Overridden {
+                out.push(Ok(Overridden {
                     flag: (*setting).to_owned(),
                     by,
                 }));
             }
         }
     }
-    Ok(None)
+    out
+}
+
+/// Ask `driver` as [`query`] does and [`read_every`] the listing: every setting of the arm's
+/// the compile command sets otherwise. Empty where the driver gives no listing.
+#[must_use]
+pub fn query_every(
+    driver: &Path,
+    flags: &[String],
+    control: &[&str],
+    language: &str,
+) -> Vec<Overridden> {
+    let mut args = flags.to_vec();
+    args.extend(
+        ["-###", "-x", language, "/dev/null", "-c", "-o", "/dev/null"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    let under = crate::link_inputs::under(flags);
+    crate::link_inputs::listing(driver, &args, &under, Path::new(""))
+        .map(|listing| read_every(&listing, control))
+        .unwrap_or_default()
 }
 
 /// Ask `driver` for the compile command it would run for an arm built with `flags`, whose
@@ -384,6 +452,73 @@ mod tests {
             made += usize::from(read.is_some());
         }
         assert_eq!(made, 9, "nine of the nineteen rows are findings");
+    }
+
+    /// gcc 16.2.1's compile command for `-O2 -fno-stack-clash-protection
+    /// -fstack-clash-protection`, cut to the words read: the driver hands the compiler only
+    /// the later of the pair, so the arm's own word is not in it.
+    const GCC_PAIR_CANCELLED: &str = " /usr/libexec/gcc/x86_64-redhat-linux/16/cc1 -quiet \
+        /dev/null -quiet -dumpbase null \"-mtune=generic\" \"-march=x86-64\" -O2 \
+        -fstack-clash-protection -o /dev/null\n";
+
+    #[test]
+    fn a_switch_gcc_cancelled_for_its_negation_is_a_finding() {
+        assert_eq!(
+            read(GCC_PAIR_CANCELLED, &["-O2", "-fno-stack-clash-protection"]),
+            Ok(Some(of(
+                "-fno-stack-clash-protection",
+                "-fstack-clash-protection"
+            )))
+        );
+        // The command's word is the arm's own, or a word of another switch.
+        for control in [
+            &["-O2", "-fstack-clash-protection"][..],
+            &["-fno-stack-protector"],
+            &["-fstack-clash-protection=1"],
+        ] {
+            assert_eq!(read(GCC_PAIR_CANCELLED, control), Ok(None), "{control:?}");
+        }
+        // Another value of an option is no negation: the command must hold the arm's word.
+        assert_eq!(read(GCC_UNDER_SPEC, &["-fcf-protection=branch"]), Ok(None));
+        for (a, b, pair) in [
+            ("-fno-strict-overflow", "-fstrict-overflow", true),
+            ("-fstack-protector", "-fno-stack-protector", true),
+            ("-fno-stack-protector", "-fstack-protector-strong", false),
+            ("-fstack-protector", "-fstack-protector", false),
+            ("-fno-a", "-fno-a", false),
+            ("-D_A", "-U_A", false),
+        ] {
+            assert_eq!(negates(a, b), pair, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn every_setting_the_command_sets_otherwise_is_read_in_the_arms_order() {
+        assert_eq!(
+            read_every(
+                GCC_UNDER_SPEC,
+                &[
+                    "-U_FORTIFY_SOURCE",
+                    "-D_FORTIFY_SOURCE=0",
+                    "-O2",
+                    "-fcf-protection=none",
+                    "-fno-stack-protector"
+                ]
+            ),
+            [
+                of("-D_FORTIFY_SOURCE=0", "-D_FORTIFY_SOURCE=3"),
+                of("-fcf-protection=none", "-fcf-protection=full"),
+                of("-fno-stack-protector", "-fstack-protector-strong"),
+            ]
+        );
+        assert_eq!(
+            read_every(GCC_UNDER_SPEC, &["-fstack-protector-strong"]),
+            []
+        );
+        assert_eq!(
+            read_every("no command here\n", &["-fno-stack-protector"]),
+            []
+        );
     }
 
     #[test]

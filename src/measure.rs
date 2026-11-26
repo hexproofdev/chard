@@ -1845,6 +1845,16 @@ struct Unwrapped {
 /// every other case, which leaves the named driver's arms to stand. The negative arm is built
 /// first, since it alone decides most cases.
 ///
+/// These arms see no word the named driver adds, so they cannot tell a forced flag from an
+/// observable its words produce another way. `by` holds each word of the named driver's
+/// compile command that sets one of the negative control's flags otherwise, and they are held
+/// to be the cause: the driver behind, handed the negative list and then `by`, must show the
+/// observable, at the level `measured`, the measured build's reading, shows it. A word that
+/// sets the option to a value that does not (`-fstack-protector-explicit` after
+/// `-fno-stack-protector`) gives `None`, and so does one that earns a lower level than the
+/// measured build reads (`-fcf-protection=branch` beside a `__CET__` defined as 3). That build
+/// is not published: it is the negative arm's command with `by` after its flags.
+///
 /// # Errors
 ///
 /// Errors as [`Driver::gather`] does.
@@ -1853,6 +1863,8 @@ fn unwrapped_triple(
     probe: &Probe,
     check: &Check,
     (positive_flags, negative_flags, regime_flags): (&[String], &[String], Option<&[String]>),
+    by: &[String],
+    measured: &Detection,
 ) -> Result<Option<Unwrapped>> {
     let language = match probe.lang {
         Lang::C => "c",
@@ -1890,6 +1902,16 @@ fn unwrapped_triple(
     let Some(negative_reading) = read(&negative, probe::Outcome::Absent) else {
         return Ok(None);
     };
+    let mut caused_flags = negative_flags.to_vec();
+    caused_flags.extend_from_slice(by);
+    let caused = unwrapped.gather(
+        probe,
+        &caused_flags,
+        &format!("{}-neg-unwrapped-by", check.id),
+    )?;
+    if read(&caused, probe::Outcome::Present).is_none_or(|r| r.detection.level != measured.level) {
+        return Ok(None);
+    }
     let positive = unwrapped.gather_with(
         probe,
         positive_flags,
@@ -2113,25 +2135,62 @@ pub fn run_check(
         }
     };
     // Where the negative control shows the observable as the positive control and the
-    // measured build do, the triple is built again by the driver behind the named one, if
-    // its listing names one (`crate::forced`). Where that triple discriminates the detector
-    // works, and the named driver forces the observable on: `decide` reads the triple built
-    // behind it, and the negative control as the named driver built it is published beside
-    // (`Controls::forced_negative`).
+    // measured build do, and the named driver's compile command sets the control's own flag
+    // otherwise, the triple is built again by the driver behind the named one, if its listing
+    // names one (`crate::forced`). Where that triple discriminates the detector works, and
+    // the named driver forces the flag on: `decide` reads the triple built behind it, and the
+    // negative control as the named driver built it is published beside
+    // (`Controls::forced_negative`). The arms built behind carry none of the words the named
+    // driver adds, so they cannot tell a forced flag from an observable those words produce
+    // another way (a link word, a macro, another option): only the compile command's own
+    // words for the control's flags do, where the driver behind shows them to be the cause
+    // (`unwrapped_triple`), and without one the named driver's arms stand. A control of two
+    // options is forced by a word for each (`-D_FORTIFY_SOURCE=3` and
+    // `-fstrict-flex-arrays=3`), so every such word of the command is taken, the published
+    // finding's first. clang's `-stack-protector N` is no word a driver takes, and a gcc
+    // listing holds none.
     let all_show = negative_variant.is_some()
         && bare_detection.outcome == probe::Outcome::Present
         && [&positive_reading, &negative_reading]
             .iter()
             .all(|r| r.as_ref().map(|r| r.detection.outcome) == Some(probe::Outcome::Present));
-    let unwrapped = if all_show {
+    let found = negative_overridden
+        .as_ref()
+        .and_then(crate::overridden::Listed::found)
+        .filter(|found| crate::overridden::stands(found, &negative_flags));
+    let set_otherwise: Vec<String> = if all_show && found.is_some() {
+        let language = match probe.lang {
+            Lang::C => "c",
+            Lang::Cxx => "c++",
+        };
+        crate::overridden::query_every(
+            driver.driver_for(probe.lang)?,
+            &negative_flags,
+            check.negative,
+            language,
+        )
+        .into_iter()
+        .filter(|found| crate::overridden::stands(found, &negative_flags))
+        .map(|found| found.by)
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let unwrapped = if set_otherwise.is_empty()
+        || set_otherwise
+            .iter()
+            .any(|by| crate::overridden::named_level(by).is_some())
+    {
+        None
+    } else {
         unwrapped_triple(
             driver,
             probe,
             check,
             (&positive_flags, &negative_flags, regime_flags.as_deref()),
+            &set_otherwise,
+            &bare_detection,
         )?
-    } else {
-        None
     };
     // Where no driver behind tells, and the driver's compile command set the negative
     // control's own flag otherwise, the control is stated another way the command cannot set

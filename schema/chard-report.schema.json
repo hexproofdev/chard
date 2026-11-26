@@ -3310,7 +3310,8 @@
           "additionalProperties": true,
           "required": [
             "flags",
-            "outcome"
+            "outcome",
+            "overridden"
           ],
           "properties": {
             "flags": {
@@ -3322,7 +3323,7 @@
             },
             "build": {
               "$ref": "#/$defs/build_record",
-              "description": "What the arm compiled and how the compile ended; its `argv` begins with `toolchain.driver` or `toolchain.cxx_driver`."
+              "description": "What the arm compiled and how the compile ended; its `argv` begins with `toolchain.driver` or `toolchain.cxx_driver`. The arm is not entered in `facts`. Its `artifact_sha256` has an entry there only where a build `facts` holds wrote the same bytes, as the measured build can."
             },
             "run": {
               "$ref": "#/$defs/run_record",
@@ -3338,14 +3339,14 @@
             },
             "overridden": {
               "$ref": "#/$defs/overridden",
-              "description": "What the compile command the driver lists under this arm's flags showed of the arm's flag, where it sets the arm's option otherwise."
+              "description": "What the compile command the driver lists under this arm's flags showed of the arm's flag: the word that sets the arm's option otherwise. Present on every arm published here."
             },
             "overridden_unread": {
               "type": "string",
               "description": "Why the compile command the driver lists under this arm's flags could not be read. Never beside `overridden`."
             }
           },
-          "description": "The toolchain forces the observable on. The negative control as the named driver built it, which showed the observable against its own flags as the positive control and the measured build did, where the same control built another way did not show it. One of two ways. The driver behind the named one built a triple that discriminates: the driver behind is the one gcc's `-###` listing under the arm's flags names as `COLLECT_GCC`, where that is another file than the named driver and both print the same first line for `--version`, and beside this key `positive`, `negative` and `regime_negative` are the arms it built (each one's `build.argv` begins with it). Or, where no driver behind did and this arm's `overridden` names the cause, the named driver built the control restated, and `negative` is that arm under its own `flags` beside the named driver's `positive`: where clang resolved the arm's stack-protector word to a higher level (`by` is `-stack-protector N`), each protector word is `-fno-stack-protector`; where a `-D` or `-U` of the arm's macro stands after the arm's own, the arm's flags are followed by `-include chard_negative_<check>.h`, the check's id with `_` for `-`, a header chard writes that holds `#undef NAME` and, for a `-DNAME=VALUE`, `#define NAME VALUE`. The verdict is the measured build's reading, which the named driver built. Absent on every other triple, one that no driver behind and no restatement turns off among them: those withhold under `withheld_because`."
+          "description": "The toolchain forces the flag on. The negative control as the named driver built it, which showed the observable against its own flags as the positive control and the measured build did, where the same control built another way did not show it. Published only where this arm's `overridden` names the word of the driver's compile command that sets the arm's flag otherwise: a toolchain that shows the observable by other words (a linker word, another option, a macro the control does not set) is not read as forcing the flag, and the triple withholds. One of two ways. The driver behind the named one built a triple that discriminates, and showed the observable, at the level the measured build reads, when handed this arm's flags followed by each word of the compile command that sets one of them otherwise, `overridden.by` the first (a build that is not published: `negative.build.argv` with those words after the flags): the driver behind is the one gcc's `-###` listing under the arm's flags names as `COLLECT_GCC`, where that is another file than the named driver and both print the same first line for `--version`, and beside this key `positive`, `negative` and `regime_negative` are the arms it built (each one's `build.argv` begins with it). Or, where no driver behind did, the named driver built the control restated, and `negative` is that arm under its own `flags` beside the named driver's `positive`: where clang resolved the arm's stack-protector word to a higher level (`by` is `-stack-protector N`), each protector word is `-fno-stack-protector`; where a `-D` or `-U` of the arm's macro stands after the arm's own, the arm's flags are followed by `-include chard_negative_<check>.h`, the check's id with `_` for `-`, a header chard writes that holds `#undef NAME` and, for a `-DNAME=VALUE`, `#define NAME VALUE`. The verdict is the measured build's reading, which the named driver built. Absent on every other triple, one that no driver behind and no restatement turns off among them: those withhold under `withheld_because`."
         },
         "discriminating": {
           "type": "boolean",
@@ -3402,7 +3403,7 @@
         "flag",
         "by"
       ],
-      "description": "A control arm's flag and the other word for the same option in the compile command the driver lists (`-###`) under the arm's flags, stating neither what put the word there nor that it is why the arm misbehaved, and earning or withholding no verdict. The listing is not published: the driver for the probe's language, under `profile.compiler_environment`, lists it again given the arm's `flags` and `-### -x c /dev/null -c -o /dev/null` (`-x c++` for a C++ probe).",
+      "description": "A control arm's flag and the other word for the same option in the compile command the driver lists (`-###`) under the arm's flags, stating neither what put the word there nor that it is why the arm misbehaved. Alone it earns no verdict: a forced reading (`forced_negative`) is made only beside one, and from builds. The listing is not published: the driver for the probe's language, under `profile.compiler_environment`, lists it again given the arm's `flags` and `-### -x c /dev/null -c -o /dev/null` (`-x c++` for a C++ probe).",
       "properties": {
         "flag": {
           "type": "string",
@@ -3410,7 +3411,7 @@
         },
         "by": {
           "type": "string",
-          "description": "The other setting of the option in the compile command: a later word as the command carries it (`-fstack-protector-strong` after `-fno-stack-protector`; a `-D` or `-U` joined to its operand), or, in clang's `-cc1` command of resolved settings, the word in place of the arm's or `-stack-protector N` (1 to 3) where `N` is not the arm's level. Spellings are compared, and no order between the settings is implied."
+          "description": "The other setting of the option in the compile command: a later word as the command carries it (`-fstack-protector-strong` after `-fno-stack-protector`; a `-D` or `-U` joined to its operand), the word in place of the arm's where gcc hands the compiler only the later of a switch and its negation (`-fstack-clash-protection` for an arm's `-fno-stack-clash-protection`), or, in clang's `-cc1` command of resolved settings, the word in place of the arm's or `-stack-protector N` (1 to 3) where `N` is not the arm's level. Spellings are compared, and no order between the settings is implied."
         }
       }
     },

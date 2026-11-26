@@ -13086,8 +13086,10 @@ fn overridden_agrees(o: &Observation, c: &Controls) -> Vec<Contradiction> {
 /// arm shows the observable beside a triple that discriminated and a verdict other than
 /// `off`, and `negative` is the same control built so that it does not, under the arm's
 /// flags by another driver, or by the arm's driver under the flags that restate the arm's,
-/// as its own `overridden` finding licenses ([`crate::forced::restated`]). Its `overridden`
-/// finding, where it has one, stands beside its own flags.
+/// as its own `overridden` finding licenses ([`crate::forced::restated`]). It carries an
+/// `overridden` finding, the word of the driver's compile command that set its flag
+/// otherwise, and the finding stands beside its own flags: no forced reading is made without
+/// one.
 fn forced_agrees(o: &Observation, c: &Controls) -> Option<Contradiction> {
     fn program(arm: &ControlArm) -> Option<&String> {
         arm.build.as_ref().and_then(|b| b.argv.first())
@@ -13115,6 +13117,8 @@ fn forced_agrees(o: &Observation, c: &Controls) -> Option<Contradiction> {
         "the measured build does not show the observable"
     } else if stray {
         "the record's flag is not one of the arm's"
+    } else if found.is_none() {
+        "the arm names no word of the compile command that set its flag otherwise"
     } else {
         return None;
     };
@@ -28663,6 +28667,35 @@ mod tests {
         assert!(run_id_agrees(&normalized).is_empty());
     }
 
+    /// The forced negative control is an arm as the other three are: its build's duration is
+    /// blanked with theirs, so two runs of one forced cell compare byte for byte.
+    #[test]
+    fn normalize_blanks_the_forced_arms_duration() {
+        let mut report = identity_fixture();
+        let mut o = with_triple(
+            Verdict::On,
+            Some(Outcome::Present),
+            Some(Outcome::Absent),
+            None,
+            Discrimination::Discriminating,
+        );
+        let mut forced = published_arm(Some(Outcome::Present));
+        let mut build = build_record_of(&["cc", "probe.c"]);
+        build.duration_ms = 7;
+        forced.build = Some(build);
+        o.controls.as_mut().expect("the triple").forced_negative = Some(Box::new(forced));
+        report.observations.push(o);
+        normalize(&mut report);
+        let duration = report
+            .observations
+            .last()
+            .and_then(|o| o.controls.as_ref())
+            .and_then(|c| c.forced_negative.as_deref())
+            .and_then(|arm| arm.build.as_ref())
+            .map(|build| build.duration_ms);
+        assert_eq!(duration, Some(0));
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -29853,13 +29886,25 @@ mod tests {
         use Discrimination::{Discriminating, Withheld};
         use Outcome::{Absent, Present};
 
-        let forced = |verdict, negative, discrimination, arm: Option<Outcome>| {
+        // The arm and the negative control carry one flag, and `record` is whether the arm
+        // names the word of the compile command that set it otherwise.
+        let forced = |verdict, negative, discrimination, arm: Option<Outcome>, record: bool| {
             let mut o = with_triple(verdict, Some(Present), Some(negative), None, discrimination);
             let controls = o.controls.as_mut().expect("the triple");
-            controls.forced_negative = Some(Box::new(published_arm(arm)));
+            let flags = vec!["-fno-stack-protector".to_owned()];
+            controls.negative.flags.clone_from(&flags);
+            let mut forced = published_arm(arm);
+            forced.flags = flags;
+            forced.overridden = record.then(|| {
+                crate::overridden::Listed::Overridden(crate::overridden::Overridden {
+                    flag: "-fno-stack-protector".to_owned(),
+                    by: "-fstack-protector-strong".to_owned(),
+                })
+            });
+            controls.forced_negative = Some(Box::new(forced));
             o
         };
-        let stands = forced(Verdict::On, Absent, Discriminating, Some(Present));
+        let stands = forced(Verdict::On, Absent, Discriminating, Some(Present), true);
         assert!(
             controls_agree(&[stands], false).is_empty(),
             "a forced arm that shows the observable beside a triple that discriminated"
@@ -29868,15 +29913,25 @@ mod tests {
         let violations = [
             (
                 "beside a withheld triple",
-                forced(Verdict::ProbeInvalid, Present, withheld, Some(Present)),
+                forced(
+                    Verdict::ProbeInvalid,
+                    Present,
+                    withheld,
+                    Some(Present),
+                    true,
+                ),
             ),
             (
                 "an arm that does not show the observable",
-                forced(Verdict::On, Absent, Discriminating, Some(Absent)),
+                forced(Verdict::On, Absent, Discriminating, Some(Absent), true),
             ),
             (
                 "a measured build that does not show it",
-                forced(Verdict::Off, Absent, Discriminating, Some(Present)),
+                forced(Verdict::Off, Absent, Discriminating, Some(Present), true),
+            ),
+            (
+                "an arm that names no word of the compile command",
+                forced(Verdict::On, Absent, Discriminating, Some(Present), false),
             ),
         ];
         for (name, o) in violations {
@@ -29991,6 +30046,14 @@ mod tests {
                 false,
             ),
             ("restated with no finding", basic, None, "cc", none, false),
+            (
+                "the driver behind with no finding",
+                basic,
+                None,
+                "behind",
+                basic,
+                false,
+            ),
             (
                 "another driver, other flags",
                 basic,
@@ -37441,14 +37504,21 @@ mod tests {
             p.positive.detail = Some(cut.clone());
             n.negative.detail = Some(cut.clone());
             let mut arm = r.negative.clone();
-            arm.detail = Some(cut);
+            arm.detail = Some(cut.clone());
             r.regime_negative = Some(arm);
         }
+        let mut forced = base();
+        if let Some(f) = forced.controls.as_mut() {
+            let mut arm = f.negative.clone();
+            arm.detail = Some(cut);
+            f.forced_negative = Some(Box::new(arm));
+        }
         for (quote, o) in [
-            ("observed", observed),
-            ("the positive arm", positive),
-            ("the negative arm", negative),
-            ("the regime's arm", regime),
+            ("observed", &observed),
+            ("the positive arm", &positive),
+            ("the negative arm", &negative),
+            ("the regime's arm", &regime),
+            ("the forced arm", &forced),
         ] {
             assert!(o.carries_a_cut(), "{quote}");
         }

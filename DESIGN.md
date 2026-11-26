@@ -62,17 +62,29 @@ notes, also silences the positive arm. The check then reads `probe-invalid` rath
 **A wrapper can force a flag.** Wolfi's `gcc` is a script that hands the compiler a specs file,
 and the file sets `-fno-strict-overflow` after the command line, so the negative arm shows the
 observable against its own flag. Where the negative arm, the positive arm and the measured
-build all show it, chard reads the driver's `-###` listing for the driver behind the one it
-ran: gcc prints the path it was run as (`COLLECT_GCC`). Where that is another file that prints
-the same `--version` line, chard builds the arms again with it. Where those arms discriminate,
-the detector works and the toolchain forces the observable on. The check then takes the
-measured build's verdict, `controls` holds the arms the driver behind built, and
+build all show it, and the driver's compile command sets the arm's flag otherwise
+(`controls.forced_negative.overridden`), chard reads the driver's `-###` listing for the driver
+behind the one it ran: gcc prints the path it was run as (`COLLECT_GCC`). Where that is another
+file that prints the same `--version` line, chard builds the arms again with it. Where those
+arms discriminate, the detector works and the toolchain forces the flag on. The check then
+takes the measured build's verdict, `controls` holds the arms the driver behind built, and
 `controls.forced_negative` holds the negative arm as the named driver built it.
 
-Where the listing names no other driver, as clang's never does, or the driver behind shows the
-observable too, and the driver's compile command shows the cause
-(`controls.negative.overridden`), chard states the negative arm in a way the toolchain does not
-set again. clang raises `-fstack-protector` to its default level where that is higher, as
+The compile command's word is what earns the reading. The arms the driver behind builds carry
+none of the wrapper's words, so they cannot tell a forced flag from an observable the wrapper
+produces another way: a linker word that marks the output, a macro, another option with the
+same effect. So the word is held to be the cause: the driver behind, handed the arm's flags and
+then each word of the command that sets one of them otherwise, must show the observable at the
+level the measured build reads. A word that earns a lower level than a macro the wrapper
+defines beside it leaves the check `probe-invalid`, and so does a command with no such word.
+`-fhardened` in a specs file turns the stack-clash guard on and no `-fstack-clash-protection`
+stands in the command, so `stack-clash-guard-page` is `probe-invalid` there; so is a check
+whose control is made of linker words, which the compile command does not carry.
+
+Where the listing's `COLLECT_GCC` names no other driver, as clang's listing has none, or the
+driver behind does not give the reading, and the driver's compile command shows the cause
+(`controls.forced_negative.overridden`), chard states the negative arm in a way the toolchain
+does not set again. clang raises `-fstack-protector` to its default level where that is higher, as
 Alpine's does, so the arm is built with `-fno-stack-protector`. A wrapper that defines
 `_FORTIFY_SOURCE` after the command line, as nixpkgs' does, is answered in the source: the arm
 is built with `-include` and a header chard writes, which sets the macro as the arm's flag
