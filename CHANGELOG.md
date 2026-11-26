@@ -77,6 +77,17 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    forces the flag and reads `unsupported`. A check the guide lists under another flag carries
    no key though it may read the removed one, as `ssp-covers-small-arrays` does. No verdict
    moves.
+10. Where a driver refuses a control's flag in words 0.2.0 did not read, expect `unsupported`
+    under `flag-unknown-to-driver` where it read `probe-invalid` or `indeterminate`: `gcs-macro`
+    and `gcs-marked` under a gcc or clang that has `-mbranch-protection=` and not its `gcs`
+    value, and `incompatible-pointer-types-is-error` and `int-conversion-is-error` under gcc
+    4.8.5, which has neither warning. gcc 4.4.3 and 4.2.4 word the refusal `No option`, which is
+    not read: there the two still read `probe-invalid` and `indeterminate`. The same words leave
+    a refused flag out of a profile (entry 2). Under a driver without `-no-pie`, as gcc 4.8.5,
+    and a profile that adds flags, expect a reading where 0.2.0 read `indeterminate` under
+    `link-inputs-unmatched-by-arms`, for `noexecstack`, `noexecstack-enforced`, `cet-marked` and
+    the other checks of that rule; `listings.<probe>.link.arms.flags` is then the arms'
+    selection without `-no-pie`.
 
 ## 0.2.0
 

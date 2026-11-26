@@ -68,8 +68,10 @@ impl<T> TryFrom<AskedWire<T>> for Asked<T> {
 }
 
 /// The two `-###` link lines `link-inputs-unmatched-by-arms` compares: the measured build's,
-/// and the arms' selection under the measured line's linkage form. `arms` is absent where the
-/// measured listing could not be read, since its form is what the arms' question carries.
+/// and the arms' selection under the measured line's linkage form, or of the selection alone
+/// where the driver does not know the form's flag and links that form without it
+/// ([`crate::link_inputs::query_in_form`]). `arms` is absent where the measured listing could
+/// not be read, since its form is what the arms' question carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkAsked {
     pub measured: Asked<LinkInputs>,
@@ -417,13 +419,19 @@ fn link_finding(asked: &LinkAsked, paths: &dyn Resolve) -> Result<Option<String>
         Answer::Answer(inputs) => inputs,
         Answer::Error(why) => return Ok(Some(format!("for the arms' selection, {why}"))),
     };
+    // The arms' question is the selection alone where the driver has no flag for the form
+    // and the selection is empty: the sentence says so, not `()`.
+    let arms_flags = if arms_asked.flags.is_empty() {
+        "no flags".to_owned()
+    } else {
+        arms_asked.flags.join(" ")
+    };
     Ok(
         crate::link_inputs::difference(measured, arms, paths).map(|d| {
             format!(
                 "the driver's -### listing for the measured link ({}) and for the arms' \
-                 selection under the same linkage form ({}) differ: {d}",
+                 selection under the same linkage form ({arms_flags}) differ: {d}",
                 asked.measured.flags.join(" "),
-                arms_asked.flags.join(" ")
             )
         }),
     )

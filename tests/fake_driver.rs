@@ -726,6 +726,93 @@ exec "$REAL" "$@""#,
     );
 }
 
+/// A wrapper that answers as gcc before 6 does: it links a position-dependent executable
+/// unless told `-pie`, and does not know `-no-pie`, in gcc 4.8.5's sentence.
+fn driver_without_no_pie(work: &Path) -> PathBuf {
+    fake_driver(
+        work,
+        r#"for a in "$@"; do
+  case "$a" in
+    -no-pie)
+      echo "gcc: error: unrecognized command line option '-no-pie'" >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" -no-pie "$@""#,
+    )
+}
+
+#[test]
+fn a_driver_that_does_not_know_no_pie_has_its_arms_link_listed_without_it() {
+    if !can_run("that the arms' link listing is read on a driver without -no-pie") {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(
+            "the arms' link listing without -no-pie",
+            "the checks that read the link's inputs read an ELF artifact, and this host's cc \
+             writes Mach-O",
+        );
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-no-pie-listing");
+    let driver = driver_without_no_pie(work.dir());
+
+    // A profile that adds a flag owes the comparison of the two links.
+    let report = measure_probes_under(
+        &driver,
+        work.dir(),
+        &["--profile", "bare-optimized"],
+        &["link-defaults"],
+    );
+
+    let link = &report["listings"]["link-defaults"]["link"];
+    assert_eq!(
+        link["measured"]["answer"]["form"].as_str(),
+        Some("no-pie"),
+        "the wrapper links a position-dependent executable: {link}"
+    );
+    assert_eq!(
+        link["arms"]["flags"],
+        serde_json::json!([]),
+        "the arms' listing is asked without the word the driver does not know: {link}"
+    );
+    assert_eq!(
+        link["arms"]["answer"]["form"].as_str(),
+        Some("no-pie"),
+        "and is of the measured link's form: {link}"
+    );
+    let mut seen = 0;
+    for obs in report["observations"].as_array().expect("observations") {
+        seen += 1;
+        assert_ne!(
+            obs["gating"]["rule"].as_str(),
+            Some("link-inputs-unmatched-by-arms"),
+            "the two links were compared: {obs}"
+        );
+    }
+    assert!(seen > 0, "link-defaults has observations");
+    let noexecstack = observation(&report, "noexecstack");
+    assert_eq!(
+        noexecstack["verdict"].as_str(),
+        observation(
+            &measure_probes(&driver, &work.path("bare"), &["link-defaults"]),
+            "noexecstack"
+        )["verdict"]
+            .as_str(),
+        "the cell reads what it reads with no profile flag: {noexecstack}"
+    );
+    assert!(
+        matches!(noexecstack["verdict"].as_str(), Some("on" | "off")),
+        "{noexecstack}"
+    );
+    // `pie`'s own negative control is the word itself, and stays withheld by name.
+    assert_eq!(
+        observation(&report, "pie")["gating"]["rule"].as_str(),
+        Some("unhardened-state-unbuildable")
+    );
+}
+
 #[test]
 fn a_refused_profile_word_beside_a_refused_no_pie_stays_the_profiles_build_failure() {
     if !can_run("that a profile refusal is not read as the driver lacking -no-pie") {
@@ -6428,6 +6515,116 @@ fn a_profile_flag_clang_refuses_is_removed_and_half_of_a_pair_fails_every_cell()
         return;
     }
     profile_refusal("fakellvm", "unknown argument: 'FLAG'");
+}
+
+/// gcc 4.8.5's sentence for a `-Werror=` word naming a warning it does not have, as a
+/// report of that compiler holds it.
+const NO_SUCH_WARNING: [(&str, &str); 2] = [
+    (
+        "incompatible-pointer-types-is-error",
+        "cc1: error: -Werror=incompatible-pointer-types: no option -Wincompatible-pointer-types",
+    ),
+    (
+        "int-conversion-is-error",
+        "cc1: error: -Werror=int-conversion: no option -Wint-conversion",
+    ),
+];
+
+/// A wrapper that answers the two checks' controls as gcc 4.8.5 does: `cc1` has neither
+/// warning and says so of `-Werror=` and of `-Wno-error=` in the same words, and the driver
+/// does not know `-Wint-conversion`.
+fn gcc_without_the_two_warnings(work: &Path) -> PathBuf {
+    fake_driver(
+        work,
+        r#"for a in "$@"; do
+  case "$a" in
+    -Werror=incompatible-pointer-types|-Wno-error=incompatible-pointer-types)
+      echo "cc1: error: -Werror=incompatible-pointer-types: no option -Wincompatible-pointer-types" >&2
+      exit 1 ;;
+    -Wint-conversion)
+      echo "gcc: error: unrecognized command line option '-Wint-conversion'" >&2
+      exit 1 ;;
+    -Werror=int-conversion|-Wno-error=int-conversion)
+      echo "cc1: error: -Werror=int-conversion: no option -Wint-conversion" >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" "$@""#,
+    )
+}
+
+#[test]
+fn a_werror_control_naming_a_warning_gcc_lacks_reads_unsupported() {
+    if !can_run("that -Werror= naming a warning the compiler lacks reads unsupported") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-such-warning");
+    let driver = gcc_without_the_two_warnings(work.dir());
+
+    let report = measure_probes(
+        &driver,
+        work.dir(),
+        &["incompatible-pointer-types", "int-conversion"],
+    );
+
+    for (check, line) in NO_SUCH_WARNING {
+        let o = observation(&report, check);
+        assert_eq!(o["verdict"].as_str(), Some("unsupported"), "{o}");
+        assert_eq!(
+            o["gating"]["rule"].as_str(),
+            Some("flag-unknown-to-driver"),
+            "the positive control's refusal is the reason: {o}"
+        );
+        assert!(
+            o["gating"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.ends_with(line)),
+            "{check}: the compiler's line is quoted: {o}"
+        );
+        assert!(o["build_rejection"].is_null(), "{check}: {o}");
+    }
+}
+
+#[test]
+fn a_profile_werror_naming_a_warning_gcc_lacks_is_left_out() {
+    if !can_run("that a profile's -Werror= naming a warning the compiler lacks is left out") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-such-warning-profile");
+    let driver = gcc_without_the_two_warnings(work.dir());
+    let probes = ["stack-canary", "incompatible-pointer-types"];
+    let (_, line) = NO_SUCH_WARNING[0];
+
+    let removed = measure_explicit_published(
+        &work,
+        &driver,
+        "removed",
+        "-O2 -Werror=incompatible-pointer-types",
+        &probes,
+    );
+    let accepted = measure_explicit_published(&work, &driver, "accepted", "-O2", &probes);
+
+    assert_eq!(removed["profile"]["cflags"], serde_json::json!(["-O2"]));
+    assert_eq!(
+        removed["profile"]["rejected_flags"],
+        serde_json::json!([{
+            "list": "cflags",
+            "flag": "-Werror=incompatible-pointer-types",
+            "tool": "cc1",
+            "line": line,
+        }]),
+        "the word is named whole, without the colon the compiler set after it"
+    );
+    assert_eq!(
+        readings(&removed),
+        readings(&accepted),
+        "the rest of the line is measured as the line without the flag"
+    );
+    assert_eq!(
+        observation(&removed, "incompatible-pointer-types-is-error")["verdict"].as_str(),
+        Some("unsupported"),
+        "the check that forces the flag reads its own control"
+    );
 }
 
 #[test]

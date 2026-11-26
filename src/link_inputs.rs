@@ -52,6 +52,14 @@ impl LinkageForm {
         }
     }
 
+    /// `selection` followed by this form's flag, the words [`query_in_form`] asks under:
+    /// the form is normalised, so [`difference`] does not compare it.
+    #[must_use]
+    pub fn after(self, mut selection: Vec<String>) -> Vec<String> {
+        selection.push(self.driver_flag().to_owned());
+        selection
+    }
+
     fn of(words: &[String]) -> Self {
         let has = |w: &str| words.iter().any(|x| x == w);
         if has("-shared") {
@@ -206,19 +214,60 @@ pub fn parse(listing: &str) -> Option<LinkInputs> {
 /// Errors when the driver cannot be run, exits other than 0 (`listing`), or its listing
 /// holds no command line.
 pub fn query(driver: &Path, flags: &[String]) -> Result<LinkInputs, String> {
+    query_or_record(driver, flags).map_err(|(why, _)| why)
+}
+
+/// [`query`], keeping beside the sentence the record of a query the driver ran and failed.
+fn query_or_record(
+    driver: &Path,
+    flags: &[String],
+) -> Result<LinkInputs, (String, Option<Box<compile::BuildRecord>>)> {
     let mut args = flags.to_vec();
     args.extend(
         ["-###", "-x", "c", "/dev/null", "-o", "/dev/null"]
             .iter()
             .map(|s| (*s).to_owned()),
     );
-    let stderr = listing(driver, &args, &under(flags), Path::new(""))?;
+    let stderr = listing_or_record(driver, &args, &under(flags), Path::new(""))?;
     parse(&stderr).ok_or_else(|| {
-        format!(
-            "the driver's -### listing {} held no link line",
-            under(flags)
+        (
+            format!(
+                "the driver's -### listing {} held no link line",
+                under(flags)
+            ),
+            None,
         )
     })
+}
+
+/// [`query`] for the arms' `selection` under `form`, the measured link's: the flags the
+/// listing was taken under, and the listing or why it could not be read. The question is
+/// `selection` and then the form's own flag ([`LinkageForm::after`]). A driver that does
+/// not know that flag (gcc before 6 has no `-no-pie`) builds no arm with it either, so it
+/// is asked for `selection` alone, the link the arms ran, and that listing is the answer
+/// where it is of the measured form. Where it is of another form, or is not read, the
+/// first refusal stands.
+pub fn query_in_form(
+    driver: &Path,
+    selection: &[String],
+    form: LinkageForm,
+) -> (Vec<String>, Result<LinkInputs, String>) {
+    let flags = form.after(selection.to_vec());
+    let (why, record) = match query_or_record(driver, &flags) {
+        Ok(inputs) => return (flags, Ok(inputs)),
+        Err(unread) => unread,
+    };
+    let unknown = record
+        .as_deref()
+        .and_then(|r| crate::measure::control_flag_rejection(r, &[form.driver_flag()]))
+        .is_some_and(|line| !crate::measure::rejection_is_a_refusal(&line));
+    if unknown
+        && let Ok(inputs) = query(driver, selection)
+        && inputs.form == form
+    {
+        return (selection.to_vec(), Ok(inputs));
+    }
+    (flags, Err(why))
 }
 
 /// The flags a query ran under, as the sentences name them: `under -O2 -fPIE`, or `under
@@ -263,17 +312,29 @@ pub(crate) fn listing(
     under: &str,
     workdir: &Path,
 ) -> Result<String, String> {
+    listing_or_record(driver, args, under, workdir).map_err(|(why, _)| why)
+}
+
+/// [`listing`], keeping beside the sentence the record of a query the driver ran and
+/// failed, whose stderr says what it refused.
+fn listing_or_record(
+    driver: &Path,
+    args: &[String],
+    under: &str,
+    workdir: &Path,
+) -> Result<String, (String, Option<Box<compile::BuildRecord>>)> {
     let record = compile::capture(driver, args)
-        .map_err(|why| format!("the driver did not answer -### ({why:#})"))?;
+        .map_err(|why| (format!("the driver did not answer -### ({why:#})"), None))?;
     if record.succeeded() {
         return Ok(record.stderr);
     }
     let said = diagnostic_line(&record.stderr, workdir)
         .unwrap_or_else(|| "no diagnostic on stderr".to_owned());
-    Err(format!(
+    let why = format!(
         "the driver {} on its -### listing {under} ({said})",
         record.ended()
-    ))
+    );
+    Err((why, Some(Box::new(record))))
 }
 
 /// The line of a failed query's stderr the sentence quotes, ready for publication: the first
@@ -353,7 +414,7 @@ impl Resolve for Host {
 /// Where the arms' link differs from the measured one, as a sentence naming each side's
 /// files, or `None` where they run the same link program over the same inputs,
 /// directories and system root once resolved. The forms are not compared: the arms'
-/// listing is taken under the measured one's.
+/// listing is of the measured one's ([`query_in_form`]).
 #[must_use]
 pub fn difference(measured: &LinkInputs, arms: &LinkInputs, paths: &dyn Resolve) -> Option<String> {
     let resolve_all = |list: &[String]| resolve_all(list, paths);
@@ -814,6 +875,136 @@ mod tests {
             "the driver was killed by a signal on its -### listing under -no-pie (cc: error: \
              gone)"
         );
+        std::fs::remove_dir_all(&dir).expect("removing the scratch directory");
+    }
+
+    #[test]
+    fn the_arms_listing_is_asked_under_the_measured_links_form() {
+        let line = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let selection = line("--target=x86_64-linux-gnu --gcc-install-dir=/srv/g -fuse-ld=lld");
+        let mut fed = 0_usize;
+        for (form, flag) in [
+            (LinkageForm::Pie, "-pie"),
+            (LinkageForm::NoPie, "-no-pie"),
+            (LinkageForm::Shared, "-shared"),
+            (LinkageForm::Static, "-static"),
+            (LinkageForm::StaticPie, "-static-pie"),
+        ] {
+            let query = form.after(selection.clone());
+            assert_eq!(
+                query[..selection.len()],
+                selection[..],
+                "the selection comes first, unchanged"
+            );
+            assert_eq!(
+                query[selection.len()..],
+                [flag.to_owned()],
+                "{form:?} appends its flag and nothing else"
+            );
+            fed = fed.saturating_add(1);
+        }
+        assert_eq!(fed, LinkageForm::ALL.len(), "every form was fed");
+        assert_eq!(
+            LinkageForm::Pie.after(Vec::new()),
+            line("-pie"),
+            "an empty selection still takes the form"
+        );
+    }
+
+    /// A driver for [`query_in_form`]: it refuses the words `refuses` matches (a `case`
+    /// pattern) on `refusal`, and otherwise lists a link whose form is `-pie` where it was
+    /// handed `-pie` or `default_pie` is set.
+    fn form_driver(
+        dir: &Path,
+        name: &str,
+        refuses: &str,
+        refusal: &str,
+        default_pie: bool,
+    ) -> std::path::PathBuf {
+        let pie = if default_pie { " -pie" } else { "" };
+        compile::test_script(
+            &dir.join(name),
+            &format!(
+                r#"pie='{pie}'
+for a in "$@"; do
+  case "$a" in
+    {refuses}) echo "{refusal}" >&2; exit 1 ;;
+    -pie) pie=' -pie' ;;
+  esac
+done
+echo " /usr/libexec/gcc/x86_64-redhat-linux/4.8.5/collect2 --eh-frame-hdr$pie -o /dev/null /usr/lib64/crt1.o -lc" >&2"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_driver_without_the_forms_flag_is_asked_for_the_selection_alone() {
+        let dir = std::env::temp_dir().join(format!("chard-listing-form-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        // gcc 4.8.5's sentence, from a report of it.
+        let unknown = "gcc: error: unrecognized command line option '-no-pie'";
+        let refused = format!("the driver exited 1 on its -### listing under -no-pie ({unknown})");
+        let with_form = vec!["-no-pie".to_owned()];
+        let mut fed = 0_usize;
+
+        // The driver links a position-dependent executable by default and has no word for
+        // it: the selection's own listing is of the measured form, and is the answer.
+        let old = form_driver(&dir, "old", "-no-pie", unknown, false);
+        let (flags, answer) = query_in_form(&old, &[], LinkageForm::NoPie);
+        assert_eq!(
+            flags,
+            Vec::<String>::new(),
+            "asked under the selection alone"
+        );
+        let answer = answer.expect("the selection's listing is read");
+        assert_eq!(answer.form, LinkageForm::NoPie);
+        assert_eq!(answer.objects, ["/usr/lib64/crt1.o"]);
+        fed = fed.saturating_add(1);
+
+        // A selection word survives into the second question.
+        let selection = vec!["-fuse-ld=bfd".to_owned()];
+        let (flags, answer) = query_in_form(&old, &selection, LinkageForm::NoPie);
+        assert_eq!(flags, selection);
+        answer.expect("the selection's listing is read");
+        fed = fed.saturating_add(1);
+
+        // The same driver knows `-pie`: the question is asked once, with the flag.
+        let (flags, answer) = query_in_form(&old, &[], LinkageForm::Pie);
+        assert_eq!(flags, ["-pie"]);
+        assert_eq!(answer.expect("read").form, LinkageForm::Pie);
+        fed = fed.saturating_add(1);
+
+        // A driver that refuses the flag and links PIE without it: the selection's listing
+        // is of another form than the measured link, so the refusal stands.
+        let pie_default = form_driver(&dir, "pie-default", "-no-pie", unknown, true);
+        let (flags, answer) = query_in_form(&pie_default, &[], LinkageForm::NoPie);
+        assert_eq!(flags, with_form);
+        assert_eq!(answer.expect_err("another form is no answer"), refused);
+        fed = fed.saturating_add(1);
+
+        // A driver that fails under the flag without saying it does not know it.
+        let broken = form_driver(&dir, "broken", "-no-pie", "gcc: error: spec failure", false);
+        let (flags, answer) = query_in_form(&broken, &[], LinkageForm::NoPie);
+        assert_eq!(flags, with_form);
+        assert_eq!(
+            answer.expect_err("not a refusal of the flag"),
+            "the driver exited 1 on its -### listing under -no-pie (gcc: error: spec failure)"
+        );
+        fed = fed.saturating_add(1);
+
+        // A driver that refuses the flag and the selection alike.
+        let neither = form_driver(&dir, "neither", "-no-pie|-fuse-ld=*", unknown, false);
+        let (flags, answer) = query_in_form(&neither, &selection, LinkageForm::NoPie);
+        assert_eq!(flags, ["-fuse-ld=bfd", "-no-pie"]);
+        assert_eq!(
+            answer.expect_err("no listing is read"),
+            format!(
+                "the driver exited 1 on its -### listing under -fuse-ld=bfd -no-pie ({unknown})"
+            )
+        );
+        fed = fed.saturating_add(1);
+
+        assert_eq!(fed, 6);
         std::fs::remove_dir_all(&dir).expect("removing the scratch directory");
     }
 

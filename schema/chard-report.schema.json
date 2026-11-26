@@ -1994,7 +1994,7 @@
           "required": [
             "measured"
           ],
-          "description": "`link-inputs-unmatched-by-arms`: the measured link's listing and, where it was read, the arms' selection's under its linkage form.",
+          "description": "`link-inputs-unmatched-by-arms`: the measured link's listing and, where it was read, the arms' selection's under its linkage form. Where the driver does not know the form's flag (`-no-pie` under gcc 4.8.5), the arms' listing is of the selection alone, as `arms.flags` shows, and is kept only where it is of the measured form.",
           "properties": {
             "measured": {
               "$ref": "#/$defs/asked_link"
@@ -3791,7 +3791,7 @@
         },
         "build_rejection": {
           "type": "string",
-          "description": "Present on `build-failed` where the toolchain refused a flag the profile supplied, so the failure is not this check's: a line on which the tool said it did not recognise something names a flag chard passed from the profile. It quotes the build's first such line, and the `profile-flag-rejected` diagnostics name each flag refused on a later one.",
+          "description": "Present on `build-failed` where the toolchain refused a flag the profile supplied, so the failure is not this check's: a line on which the tool said it did not recognise something, or refused the value a flag was given, names a flag chard passed from the profile. It quotes the build's first such line, and the `profile-flag-rejected` diagnostics name each flag refused on a later one.",
           "minLength": 1
         },
         "profile_flags_removed": {

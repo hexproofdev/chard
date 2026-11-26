@@ -50,9 +50,9 @@ the flag (below).
 
 The driver's own stderr can make an exception:
 
-- where it says it does not know, or refuses, the positive control's flag, the flag is one
-  this toolchain lacks, and the check reads `unsupported` (`flag-unknown-to-driver`,
-  `flag-refused-by-driver`);
+- where it says it does not know the positive control's flag or the value the flag was
+  given, or refuses to enable it, the flag is one this toolchain lacks, and the check reads
+  `unsupported` (`flag-unknown-to-driver`, `flag-refused-by-driver`);
 - where it says it does not know the negative control's flag, the triple has no unhardened
   state to compare, and the check reads `indeterminate` (`unhardened-state-unbuildable`).
 
@@ -99,7 +99,8 @@ The line is left as given, and its builds read `build-failed`, where:
 
 - a refused word selects the target, the runtime, the headers or the linker;
 - the refusal does not single out a whole word: half of a two-word option, one item of a `-Wl,`
-  list of several, or a bare `-z` named fewer times than the line hands it to the linker;
+  list of several, one `+` item of a value of several (`gcs` of `pac-ret+gcs`), or a bare `-z`
+  named fewer times than the line hands it to the linker;
 - every word of `--cxxflags` is refused, since an empty list means the C flags;
 - the line still does not build without the refused words.
 

@@ -2811,12 +2811,11 @@ fn ask_link(
     let arms = match &measured {
         Err(_) => None,
         Ok(inputs) => {
-            let flags = arms_link_query(
-                linked_flags(probe, &arm_flags(check, ctx.profile, probe.lang, &[])),
-                inputs.form,
-            );
+            let selection = linked_flags(probe, &arm_flags(check, ctx.profile, probe.lang, &[]));
+            let (flags, answer) =
+                crate::link_inputs::query_in_form(program, &selection, inputs.form);
             Some(listings::Asked {
-                answer: crate::link_inputs::query(program, &flags).into(),
+                answer: answer.into(),
                 flags,
             })
         }
@@ -2971,18 +2970,6 @@ fn linked_flags(probe: &Probe, flags: &[String]) -> Vec<String> {
     let produced = probe.link_mode.extra_flags(&kept);
     kept.extend(produced.iter().map(|s| (*s).to_owned()));
     kept
-}
-
-/// The flags the arms' link listing is taken under: the arms' selection through the probe's
-/// output kind, then the measured link's own linkage form, so the form is normalised and not
-/// compared ([`crate::link_inputs`] says why). Held by its unit test, which fails without the
-/// form.
-fn arms_link_query(
-    mut selection: Vec<String>,
-    measured: crate::link_inputs::LinkageForm,
-) -> Vec<String> {
-    selection.push(measured.driver_flag().to_owned());
-    selection
 }
 
 /// The macros `words`, a listing's macro words as written, name, into `names`: each word as
@@ -4092,6 +4079,8 @@ const PROFILE_LINE_STEM: &str = "chard-profile-line";
 ///   other half to take the next word;
 /// - a refusal does not say which whole word it refuses (`refused_words`): one item of
 ///   a `-Wl,` list of several, or a bare `-z` named fewer times than the line hands it;
+///   or it refuses one `+` item of a value of several (`gcs` of `pac-ret+gcs`), which is
+///   not read as a refusal of the word (`refused_value`);
 /// - every word of `cxxflags` is refused, since an empty list means the C line;
 /// - the line still does not build once nothing it carries is refused, or the driver
 ///   cannot be run.
@@ -4371,8 +4360,10 @@ fn rejection_tokens(line: &str) -> impl Iterator<Item = &str> {
                         | '\u{201c}'
                         | '\u{201d}'
                         // Sentence punctuation, because a driver may keep talking after
-                        // naming the flag (clang's `'-Wtrampolines'; did you mean`).
+                        // naming the flag (clang's `'-Wtrampolines'; did you mean`), or
+                        // name it first (gcc's `-Werror=x: no option -Wx`).
                         | ';'
+                        | ':'
                         | '?'
                         | '.'
                         | '!'
@@ -4381,25 +4372,118 @@ fn rejection_tokens(line: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// The shared half of both rejection rules: the first line that says "I do not know this"
-/// *and* names one of `supplied`, as the rejected flags (sorted and distinct), the tool
-/// that said so, and the line. One copy, so the phrase list has one chance to miss a
-/// spelling, not two.
-fn flag_rejection<'a>(
-    build: &'a compile::BuildRecord,
-    supplied: &BTreeSet<&str>,
-    lines: Lines,
-) -> Option<(Vec<&'a str>, &'a str, &'a str)> {
-    flag_rejections(build, supplied, lines).into_iter().next()
+/// The flags of `supplied` that `line` refuses in gcc's sentence for a `-Werror=` word
+/// naming a warning it does not have: `-Werror=x: no option -Wx` (gcc 4.8), with the words
+/// quoted from gcc 10 on. Only the two words the sentence sets around `no option` are read,
+/// each a `-W` word: the two words alone would take any sentence holding them, and another
+/// flag on the line is not what it refuses.
+fn no_such_warning<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
+    if !line.contains("no option") {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = rejection_tokens(line).collect();
+    let mut refused = Vec::new();
+    for window in tokens.windows(4) {
+        if let [word, "no", "option", warning] = window
+            && word.starts_with("-W")
+            && warning.starts_with("-W")
+        {
+            refused.extend(
+                [word, warning]
+                    .into_iter()
+                    .filter_map(|t| supplied.get(*t).copied()),
+            );
+        }
+    }
+    refused
 }
 
-/// Every line [`flag_rejection`] would accept, in stderr order: the rejected flags, the
-/// tool and the line of each.
-fn flag_rejections<'a>(
-    build: &'a compile::BuildRecord,
-    supplied: &BTreeSet<&str>,
-    lines: Lines,
-) -> Vec<(Vec<&'a str>, &'a str, &'a str)> {
+/// One sentence by which a driver refuses a value of a flag whose name it knows. The
+/// sentence names the value, then the flag: both are read, since its first words alone
+/// (`invalid argument`) open sentences about anything.
+struct ValueRefusal {
+    /// The words before the value.
+    before: &'static [&'static str],
+    /// The words between the value and the flag.
+    between: &'static [&'static str],
+    /// Whether the flag is named with its value (`-mbranch-protection=gcs`) or up to its
+    /// `=` (`-mbranch-protection=`).
+    whole: bool,
+}
+
+/// The sentences [`refused_value`] reads, each as a driver wrote it of a branch
+/// protection it does not have.
+const VALUE_REFUSALS: [ValueRefusal; 3] = [
+    // gcc 11 to 14 of `gcs`, and gcc 16 of a value it does not have:
+    // `cc1: error: invalid argument 'gcs' for '-mbranch-protection='`.
+    ValueRefusal {
+        before: &["invalid", "argument"],
+        between: &["for"],
+        whole: false,
+    },
+    // clang 10 and 14: `clang: error: invalid branch protection option 'gcs' in
+    // '-mbranch-protection=gcs'`.
+    ValueRefusal {
+        before: &["invalid", "branch", "protection", "option"],
+        between: &["in"],
+        whole: true,
+    },
+    // clang 15 of `gcs`, and clang 18 to 23 of a value they do not have:
+    // `clang: error: unsupported argument 'gcs' to option '-mbranch-protection='`.
+    ValueRefusal {
+        before: &["unsupported", "argument"],
+        between: &["to", "option"],
+        whole: false,
+    },
+];
+
+/// The flags of `supplied` whose value `line` refuses in one of [`VALUE_REFUSALS`]'
+/// sentences: the flag the sentence names, where the value it names is the whole of what
+/// that flag was handed. A sentence about another flag or another value names nothing, and
+/// neither does one about one `+` item of several (gcc names `gcs` alone of `pac-ret+gcs`):
+/// the driver did not refuse the other items, and the word is not taken out for one.
+fn refused_value<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
+    let mut refused = Vec::new();
+    // The sentence's first words are looked for before the line is cut into words: most
+    // lines of a build's stderr hold none of them.
+    for sentence in VALUE_REFUSALS
+        .iter()
+        .filter(|sentence| sentence.before.iter().all(|word| line.contains(word)))
+    {
+        let tokens: Vec<&str> = rejection_tokens(line).collect();
+        for at in 0..tokens.len() {
+            let Some((value, named)) = tokens
+                .get(at..)
+                .and_then(|rest| rest.strip_prefix(sentence.before))
+                .and_then(<[&str]>::split_first)
+                .and_then(|(value, rest)| {
+                    let (named, _) = rest.strip_prefix(sentence.between)?.split_first()?;
+                    Some((*value, *named))
+                })
+            else {
+                continue;
+            };
+            refused.extend(supplied.iter().copied().filter(|flag| {
+                let Some((name, handed)) = flag.split_once('=') else {
+                    return false;
+                };
+                let names_it = if sentence.whole {
+                    named == *flag
+                } else {
+                    named.strip_suffix('=') == Some(name)
+                };
+                names_it && handed == value
+            }));
+        }
+    }
+    refused
+}
+
+/// The flags of `supplied` that `line` says its tool does not know, sorted and distinct:
+/// each one the line names beside a phrase for an unknown flag, the `-W` words of gcc's
+/// sentence for a warning it does not have ([`no_such_warning`]), and the one whose value it
+/// refuses ([`refused_value`]).
+fn rejected_by<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
     // Every spelling a driver or linker uses to say it does not know a flag.
     const PHRASES: [&str; 8] = [
         "unknown option",
@@ -4412,20 +4496,43 @@ fn flag_rejections<'a>(
         "hasn't been enabled",
     ];
 
+    let lowered = line.to_lowercase();
+    let mut rejected: Vec<&'s str> = Vec::new();
+    if PHRASES.iter().any(|p| lowered.contains(p)) {
+        rejected.extend(rejection_tokens(line).filter_map(|t| supplied.get(t).copied()));
+    }
+    rejected.extend(no_such_warning(line, supplied));
+    rejected.extend(refused_value(line, supplied));
+    rejected.sort_unstable();
+    rejected.dedup();
+    rejected
+}
+
+/// The shared half of both rejection rules: the first line that says "I do not know this"
+/// *and* names one of `supplied`, as the rejected flags (sorted and distinct), the tool
+/// that said so, and the line. One copy, so the phrase list has one chance to miss a
+/// spelling, not two.
+fn flag_rejection<'a, 's>(
+    build: &'a compile::BuildRecord,
+    supplied: &BTreeSet<&'s str>,
+    lines: Lines,
+) -> Option<(Vec<&'s str>, &'a str, &'a str)> {
+    flag_rejections(build, supplied, lines).into_iter().next()
+}
+
+/// Every line [`flag_rejection`] would accept, in stderr order: the rejected flags as
+/// `supplied` spells them, the tool and the line of each.
+fn flag_rejections<'a, 's>(
+    build: &'a compile::BuildRecord,
+    supplied: &BTreeSet<&'s str>,
+    lines: Lines,
+) -> Vec<(Vec<&'s str>, &'a str, &'a str)> {
     let mut out = Vec::new();
     for line in build.stderr.lines() {
-        let lowered = line.to_lowercase();
-        if !PHRASES.iter().any(|p| lowered.contains(p)) {
-            continue;
-        }
         if lines == Lines::Refusals && line_is_a_warning_or_note(line) {
             continue;
         }
-        let mut rejected: Vec<&str> = rejection_tokens(line)
-            .filter(|t| supplied.contains(t))
-            .collect();
-        rejected.sort_unstable();
-        rejected.dedup();
+        let rejected = rejected_by(line, supplied);
         if rejected.is_empty() {
             continue;
         }
@@ -10288,40 +10395,6 @@ mod tests {
     }
 
     #[test]
-    fn the_arms_link_listing_is_taken_under_the_measured_links_form() {
-        use crate::link_inputs::LinkageForm;
-        let line = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        let selection = line("--target=x86_64-linux-gnu --gcc-install-dir=/srv/g -fuse-ld=lld");
-        let mut fed = 0_usize;
-        for (form, flag) in [
-            (LinkageForm::Pie, "-pie"),
-            (LinkageForm::NoPie, "-no-pie"),
-            (LinkageForm::Shared, "-shared"),
-            (LinkageForm::Static, "-static"),
-            (LinkageForm::StaticPie, "-static-pie"),
-        ] {
-            let query = arms_link_query(selection.clone(), form);
-            assert_eq!(
-                query[..selection.len()],
-                selection[..],
-                "the selection comes first, unchanged"
-            );
-            assert_eq!(
-                query[selection.len()..],
-                [flag.to_owned()],
-                "{form:?} appends its flag and nothing else"
-            );
-            fed = fed.saturating_add(1);
-        }
-        assert_eq!(fed, 5, "every form was fed");
-        assert_eq!(
-            arms_link_query(Vec::new(), LinkageForm::Pie),
-            line("-pie"),
-            "an empty selection still takes the form"
-        );
-    }
-
-    #[test]
     fn a_chain_link_fails_on_either_condition() {
         assert!(
             !aux_build_failed(&variant_build(0, true)),
@@ -10552,6 +10625,328 @@ mod tests {
             .is_none(),
             "a line with no rejection phrase is not a rejection"
         );
+    }
+
+    /// The lines are the compilers' own: gcc 11.5, 13.3 and 14.4 and clang 14.0 on aarch64
+    /// and gcc 4.8.5, from reports of those toolchains; clang 15.0.7, gcc 9.4 and gcc 16.2
+    /// run for this test's writing.
+    #[test]
+    fn a_refusal_in_other_words_is_read_where_it_names_the_flag_and_the_value() {
+        let gcs = &["-mbranch-protection=gcs"][..];
+        let pointer = &["-Werror=incompatible-pointer-types"][..];
+        let int = &["-Werror=int-conversion"][..];
+        let cases: [(&str, &[&str], &str); 10] = [
+            // Of three words of the flag, the one handed the value alone is refused.
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                &[
+                    "-mbranch-protection=pac-ret+gcs",
+                    "-mbranch-protection=bti",
+                    "-mbranch-protection=gcs",
+                ],
+                "cc1 does not know -mbranch-protection=gcs",
+            ),
+            // The warning's own word is refused beside the `-Werror=` word.
+            (
+                "cc1: error: -Werror=int-conversion: no option -Wint-conversion",
+                &["-O2", "-Werror=int-conversion", "-Wint-conversion"],
+                "cc1 does not know -Werror=int-conversion -Wint-conversion",
+            ),
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                gcs,
+                "cc1 does not know -mbranch-protection=gcs",
+            ),
+            (
+                "clang: error: invalid branch protection option 'gcs' in '-mbranch-protection=gcs'",
+                gcs,
+                "clang does not know -mbranch-protection=gcs",
+            ),
+            (
+                "clang: error: unsupported argument 'gcs' to option '-mbranch-protection='",
+                gcs,
+                "clang does not know -mbranch-protection=gcs",
+            ),
+            (
+                "cc1: error: -Werror=incompatible-pointer-types: no option \
+                 -Wincompatible-pointer-types",
+                pointer,
+                "cc1 does not know -Werror=incompatible-pointer-types",
+            ),
+            (
+                "cc1: error: -Werror=int-conversion: no option -Wint-conversion",
+                int,
+                "cc1 does not know -Werror=int-conversion",
+            ),
+            // gcc 9.4 quotes the first word, gcc 10 and later both, and gcc 16 with
+            // typographic quotes where the locale has them.
+            (
+                "cc1: error: '-Werror=int-conversion': no option -Wint-conversion",
+                int,
+                "cc1 does not know -Werror=int-conversion",
+            ),
+            (
+                "cc1: error: '-Werror=int-conversion': no option '-Wint-conversion'",
+                int,
+                "cc1 does not know -Werror=int-conversion",
+            ),
+            (
+                "cc1: error: \u{2018}-Werror=int-conversion\u{2019}: no option \
+                 \u{2018}-Wint-conversion\u{2019}",
+                int,
+                "cc1 does not know -Werror=int-conversion",
+            ),
+        ];
+        for (line, flags, said) in cases {
+            let found = control_flag_rejection(&build_with_stderr(line), flags)
+                .unwrap_or_else(|| panic!("not read: {line}"));
+            assert_eq!(found, format!("{said}: {line}"));
+            assert!(!rejection_is_a_refusal(&found), "{found}");
+        }
+    }
+
+    /// The same sentences about another flag, another value or a word the arm was not
+    /// handed name nothing.
+    #[test]
+    fn a_refusal_in_other_words_about_another_flag_or_value_is_not_read() {
+        let gcs = &["-mbranch-protection=gcs"][..];
+        let int = &["-Werror=int-conversion"][..];
+        let several = &["-mbranch-protection=pac-ret+gcs"][..];
+        let unread: [(&str, &[&str], &str); 14] = [
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                &["-mbranch-protection=bti"],
+                "another value of the flag",
+            ),
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection-kind='",
+                gcs,
+                "a flag whose name the handed one's begins",
+            ),
+            // gcc and clang name the one item they do not have, and take the others: the
+            // word is not refused whole. Each line is the compiler's, of `pac-ret+chard`.
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                several,
+                "one item of several",
+            ),
+            (
+                "clang: error: unsupported argument 'gcs' to option '-mbranch-protection='",
+                several,
+                "one item of several",
+            ),
+            (
+                "clang: error: invalid branch protection option 'gcs' in \
+                 '-mbranch-protection=pac-ret+gcs'",
+                several,
+                "one item of several, the word named whole",
+            ),
+            (
+                "cc1: error: -Werror=int-conversion: no option -Wint-conversion; -O2 was given",
+                &["-O2"],
+                "a flag the sentence does not set around `no option`",
+            ),
+            (
+                "cc1: error: invalid argument 'gcs' for '-mharden-sls='",
+                gcs,
+                "another flag",
+            ),
+            (
+                "cc1: error: invalid argument 'gcs'",
+                gcs,
+                "no flag is named",
+            ),
+            (
+                "cc1: error: invalid argument 'gc' for '-mbranch-protection='",
+                gcs,
+                "a value that is part of the handed one",
+            ),
+            (
+                "ld: error: invalid argument: -mbranch-protection=gcs",
+                gcs,
+                "the words with no value between them",
+            ),
+            (
+                "clang: error: invalid branch protection option 'gcs' in \
+                 '-mbranch-protection=pac-ret+gcs'",
+                gcs,
+                "another word than the one handed",
+            ),
+            (
+                "clang: error: invalid branch protection option 'bti' in \
+                 '-mbranch-protection=gcs'",
+                gcs,
+                "a value the named word does not hold",
+            ),
+            // gcc 4.8.5 and 9.4 answer the negative control's `-Wno-error=` in the
+            // positive's words, which the negative control did not hand it.
+            (
+                "cc1: error: -Werror=incompatible-pointer-types: no option \
+                 -Wincompatible-pointer-types",
+                &["-Wno-error=incompatible-pointer-types"],
+                "a word the arm was not handed",
+            ),
+            (
+                "cc1: error: there is no option for '-Werror=int-conversion' here",
+                int,
+                "`no option` with no warning after it",
+            ),
+        ];
+        for (line, flags, why) in unread {
+            assert!(
+                control_flag_rejection(&build_with_stderr(line), flags).is_none(),
+                "{why}: {line}"
+            );
+        }
+    }
+
+    /// The same reader decides which words of a profile a tool refused, so each sentence
+    /// is held there too: the word is named as the profile spells it, once.
+    #[test]
+    fn a_refusal_in_other_words_names_the_profiles_word() {
+        let profile = Profile {
+            id: "explicit:test".to_owned(),
+            flags_source: "user".to_owned(),
+            cflags: vec![
+                "-O2".to_owned(),
+                "-Werror=incompatible-pointer-types".to_owned(),
+                "-mbranch-protection=gcs".to_owned(),
+                "-mbranch-protection=pac-ret+gcs".to_owned(),
+            ],
+            cxxflags: Vec::new(),
+            ldflags: Vec::new(),
+            toolchain_note: None,
+            rejected_flags: Vec::new(),
+            compiler_environment: compile::CompilerEnvironment::of_this_run(),
+        };
+        let line: Vec<String> = profile.cflags.clone();
+        for (stderr, tool, flag, place) in [
+            (
+                "cc1: error: -Werror=incompatible-pointer-types: no option \
+                 -Wincompatible-pointer-types",
+                "cc1",
+                "-Werror=incompatible-pointer-types",
+                1_usize,
+            ),
+            (
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                "cc1",
+                "-mbranch-protection=gcs",
+                2,
+            ),
+            (
+                "clang: error: unsupported argument 'gcs' to option '-mbranch-protection='",
+                "clang",
+                "-mbranch-protection=gcs",
+                2,
+            ),
+            (
+                "clang: error: invalid branch protection option 'gcs' in '-mbranch-protection=gcs'",
+                "clang",
+                "-mbranch-protection=gcs",
+                2,
+            ),
+        ] {
+            let build = build_with_stderr(stderr);
+            let refusals = profile_flag_refusals(&build, &profile);
+            assert_eq!(
+                refusals,
+                [FlagRefusal {
+                    tool: tool.to_owned(),
+                    flag: flag.to_owned(),
+                    line: stderr.to_owned(),
+                }],
+                "{stderr}"
+            );
+            let words = refused_words(&line, &refusals).expect("a whole word is named");
+            assert_eq!(
+                words.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+                [place],
+                "the one word is taken out, and `-mbranch-protection=pac-ret+gcs` stays: {stderr}"
+            );
+        }
+        // A word handed several items is not refused by a sentence about one of them: the
+        // line is left as given, since the driver took `pac-ret`.
+        let several = Profile {
+            cflags: vec![
+                "-O2".to_owned(),
+                "-mbranch-protection=pac-ret+gcs".to_owned(),
+            ],
+            ..profile.clone()
+        };
+        for stderr in [
+            "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+            "clang: error: unsupported argument 'gcs' to option '-mbranch-protection='",
+            "clang: error: invalid branch protection option 'gcs' in \
+             '-mbranch-protection=pac-ret+gcs'",
+        ] {
+            assert_eq!(
+                profile_flag_refusals(&build_with_stderr(stderr), &several),
+                [],
+                "{stderr}"
+            );
+        }
+        // The same words as a warning are no refusal of a profile's word.
+        let warned = build_with_stderr(
+            "cc1: warning: -Werror=incompatible-pointer-types: no option \
+             -Wincompatible-pointer-types",
+        );
+        assert_eq!(profile_flag_refusals(&warned, &profile), []);
+    }
+
+    /// Each check's arms as a compiler without the feature built them, the lines from the
+    /// reports of gcc 14.4 and clang 14.0 on aarch64 and of gcc 4.8.5: the positive
+    /// control's refusal is the reason, `flag-unknown-to-driver`, which reads `unsupported`.
+    /// gcc 4.8.5 refuses `int-conversion-is-error`'s negative control too, in the driver's
+    /// words; the positive control's refusal is consulted first.
+    #[test]
+    fn a_control_refused_in_other_words_reads_unsupported() {
+        let no_such_warning = "gcc: error: unrecognized command line option '-Wint-conversion'";
+        let mut fed = 0_usize;
+        for (id, positive, negative) in [
+            (
+                "gcs-macro",
+                "cc1: error: invalid argument 'gcs' for '-mbranch-protection='",
+                None,
+            ),
+            (
+                "gcs-marked",
+                "clang: error: invalid branch protection option 'gcs' in '-mbranch-protection=gcs'",
+                None,
+            ),
+            (
+                "incompatible-pointer-types-is-error",
+                "cc1: error: -Werror=incompatible-pointer-types: no option \
+                 -Wincompatible-pointer-types",
+                // The negative control's `-Wno-error=`, answered in the same words.
+                Some(
+                    "cc1: error: -Werror=incompatible-pointer-types: no option \
+                     -Wincompatible-pointer-types",
+                ),
+            ),
+            (
+                "int-conversion-is-error",
+                "cc1: error: -Werror=int-conversion: no option -Wint-conversion",
+                Some(no_such_warning),
+            ),
+        ] {
+            let check = check_named(id);
+            let case = DeclaredCase {
+                probe: probe_of(check),
+                check,
+                positive: variant_saying(positive),
+                negative: negative.map(variant_saying),
+                ..declared_case(report::gating_rule::FLAG_UNKNOWN)
+            };
+            let gating = case
+                .gating()
+                .unwrap_or_else(|| panic!("{id}: no rule fired"));
+            assert_eq!(gating.rule, report::gating_rule::FLAG_UNKNOWN, "{id}");
+            assert_eq!(gating.rule.verdict(), Verdict::Unsupported, "{id}");
+            assert!(gating.reason.ends_with(positive), "{id}: {}", gating.reason);
+            fed = fed.saturating_add(1);
+        }
+        assert_eq!(fed, 4);
     }
 
     #[test]

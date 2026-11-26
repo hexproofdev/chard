@@ -1214,7 +1214,8 @@ pub mod gating_rule {
     /// The kind of sentence a tool said.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Sentence {
-        /// It does not know the flag (`measure::control_flag_rejection`, not a refusal).
+        /// It does not know the flag, or the value the flag was given
+        /// (`measure::control_flag_rejection`, not a refusal).
         Unknown,
         /// It knows the flag and declines to enable it (`measure::rejection_is_a_refusal`).
         Refused,
