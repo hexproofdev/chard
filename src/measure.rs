@@ -2117,13 +2117,13 @@ pub fn run_check(
     // its listing names one (`crate::forced`). Where that triple discriminates the detector
     // works, and the named driver forces the observable on: `decide` reads the triple built
     // behind it, and the negative control as the named driver built it is published beside
-    // (`Controls::forced_negative`). In every other case the arms above stand as they are.
-    let unwrapped = if negative_variant.is_some()
+    // (`Controls::forced_negative`).
+    let all_show = negative_variant.is_some()
         && bare_detection.outcome == probe::Outcome::Present
         && [&positive_reading, &negative_reading]
             .iter()
-            .all(|r| r.as_ref().map(|r| r.detection.outcome) == Some(probe::Outcome::Present))
-    {
+            .all(|r| r.as_ref().map(|r| r.detection.outcome) == Some(probe::Outcome::Present));
+    let unwrapped = if all_show {
         unwrapped_triple(
             driver,
             probe,
@@ -2133,7 +2133,64 @@ pub fn run_check(
     } else {
         None
     };
+    // Where no driver behind tells, and the driver's compile command set the negative
+    // control's own flag otherwise, the control is stated another way the command cannot set
+    // again (`crate::forced::restated`) and built by the named driver. Where that arm does
+    // not show the observable, the detector works and the toolchain forces the observable on
+    // against the control's flag: `decide` reads the restated arm as the negative control,
+    // beside the named driver's positive control. A regime arm that is owed and does not read
+    // `absent` leaves the arms as they are, and so does every other case: a header that
+    // cannot be written, and a restated arm that did not build or could not be read.
+    let regime_stands = !matches!(
+        &regime_negative_reading,
+        Some(arm) if arm.as_ref().map(|r| r.detection.outcome) != Some(probe::Outcome::Absent)
+    );
+    let restated = if unwrapped.is_none()
+        && all_show
+        && regime_stands
+        && let Some(found) = negative_overridden
+            .as_ref()
+            .and_then(crate::overridden::Listed::found)
+        && let Some(restated) = crate::forced::restated(found, &negative_flags, check.id)
+        && restated
+            .header
+            .as_ref()
+            .is_none_or(|text| crate::forced::write_header(driver.workdir, check.id, text).is_ok())
+    {
+        let arm = driver.gather(
+            probe,
+            &restated.flags,
+            &format!("{}-neg-restated", check.id),
+        )?;
+        arm.sufficient_for(check.channel())
+            .ok()
+            .map(|()| reading(check, &arm))
+            .filter(|r| r.detection.outcome == probe::Outcome::Absent)
+            .map(|arm_reading| (restated.flags, arm, arm_reading))
+    } else {
+        None
+    };
+    // The negative control as the named driver built it, as the triple publishes it beside
+    // the arms that discriminate: its flags, outcome, detail, build and run, and what the
+    // driver's compile command showed of its flag.
+    let forced_arm = |flags: &[String],
+                      named: Variant,
+                      named_reading: probe::Decoding,
+                      overridden: Option<crate::overridden::Listed>| {
+        Box::new(report::ControlArm {
+            flags: flags.to_vec(),
+            outcome: Some(named_reading.detection.outcome),
+            detail: Some(named_reading.detection.observed),
+            build: named.build,
+            run: named.run,
+            macro_source: None,
+            macro_dump: None,
+            decoded: None,
+            overridden,
+        })
+    };
     let mut forced_negative = None;
+    let mut negative_flags = negative_flags;
     let (
         positive,
         positive_reading,
@@ -2143,19 +2200,14 @@ pub fn run_check(
         regime_negative_reading,
         positive_overridden,
         negative_overridden,
-    ) = match (unwrapped, negative_variant, negative_reading) {
-        (Some(behind), Some(named), Some(named_reading)) => {
-            forced_negative = Some(Box::new(report::ControlArm {
-                flags: negative_flags.clone(),
-                outcome: Some(named_reading.detection.outcome),
-                detail: Some(named_reading.detection.observed),
-                build: named.build,
-                run: named.run,
-                macro_source: None,
-                macro_dump: None,
-                decoded: None,
-                overridden: negative_overridden,
-            }));
+    ) = match (unwrapped, restated, negative_variant, negative_reading) {
+        (Some(behind), _, Some(named), Some(named_reading)) => {
+            forced_negative = Some(forced_arm(
+                &negative_flags,
+                named,
+                named_reading,
+                negative_overridden,
+            ));
             let (regime, regime_reading) = match behind.regime {
                 Some((arm, arm_reading)) => (Some(arm), Some(Some(arm_reading))),
                 None => (None, None),
@@ -2171,7 +2223,26 @@ pub fn run_check(
                 None,
             )
         }
-        (_, negative_variant, negative_reading) => (
+        (None, Some((flags, arm, arm_reading)), Some(named), Some(named_reading)) => {
+            forced_negative = Some(forced_arm(
+                &negative_flags,
+                named,
+                named_reading,
+                negative_overridden,
+            ));
+            negative_flags = flags;
+            (
+                positive,
+                positive_reading,
+                Some(arm),
+                Some(arm_reading),
+                regime,
+                regime_negative_reading,
+                positive_overridden,
+                None,
+            )
+        }
+        (_, _, negative_variant, negative_reading) => (
             positive,
             positive_reading,
             negative_variant,
@@ -3215,6 +3286,9 @@ struct DeclaredReadings<'a> {
 struct PositiveReading<'a> {
     /// What the detector read of the arm, the one field `known_limitation` consults.
     outcome: Option<probe::Outcome>,
+    /// Whether that reading rests on no clause of the check's predicate
+    /// (`predicate::OTHERWISE`), which `report::libc_unanswered` reads beside it.
+    fell_through: bool,
     /// The line of the arm's stderr saying the tool does not know, or declines, a flag of
     /// `Check::positive`.
     rejection: Option<String>,
@@ -3294,6 +3368,11 @@ impl<'a> DeclaredReadings<'a> {
         Self {
             positive: PositiveReading {
                 outcome: controls.positive.outcome,
+                fell_through: controls
+                    .positive
+                    .decoded
+                    .as_ref()
+                    .is_some_and(|d| d.clause == crate::predicate::OTHERWISE),
                 rejection: positive_build.and_then(|b| control_flag_rejection(b, positive_control)),
                 ignored_keyword: positive_build
                     .and_then(|b| z_keyword_rejection(b, positive_control)),
@@ -3403,6 +3482,13 @@ fn declared_gating(
         // FreeBSD's gating names its cause beside the generic sentence, from the arm's own
         // self-report.
         .and_then(|gating| report::freebsd_gating(gating, check, positive.macros))
+        .or_else(|| {
+            (verdict == Verdict::ProbeInvalid)
+                .then(|| {
+                    report::libc_unanswered(check, libc, positive.outcome, positive.fell_through)
+                })
+                .flatten()
+        })
         .or_else(|| {
             unknown_flag_limitation(verdict, check, compiler, positive.rejection.as_deref())
         })
@@ -11074,6 +11160,174 @@ mod tests {
                 .is_none(),
                 "a positive arm reading `{}` has not established a limitation",
                 outcome.as_str()
+            );
+        }
+    }
+
+    /// `fortify-effective`'s positive control as musl 1.2.6 without fortify-headers gave it
+    /// (Void Linux, measured 2026-11-25): the request and optimization, and no implementation
+    /// identifying itself, which the predicate reads `indeterminate` at no clause. On a libc
+    /// the check declares, that is `unsupported` under `libc-declared`, as the sibling checks
+    /// read there. An `indeterminate` a clause decided, and a libc that is not declared, stay
+    /// withheld.
+    #[test]
+    fn fortify_effective_is_unsupported_on_a_declared_libc_where_nothing_answered() {
+        let check = check_named("fortify-effective");
+        let gating_under = |verdict: Verdict, macros: &[(&str, &str)], libc: &str| {
+            let positive = variant_with_macros(macros);
+            let decoding = check.decode(&evidence_for(&positive));
+            let proof = decoding.proof.expect("a predicate-decoded check");
+            let mut controls = controls_with_positive(decoding.detection.outcome);
+            controls.positive.decoded = Some(report::Decoded {
+                facts: "f".repeat(64),
+                macros: None,
+                clause: proof.clause.clone(),
+                outcome: proof.outcome,
+                level: proof.level,
+            });
+            let (negative, clean, measured) = (blank_variant(), blank_variant(), blank_variant());
+            let readings = DeclaredReadings::read(
+                check,
+                &controls,
+                (&positive, check.positive),
+                None,
+                Some(&negative),
+                &clean,
+                &measured,
+                read("x86_64"),
+            );
+            let gating = declared_gating(verdict, probe_of(check), check, libc, "gcc", &readings);
+            (decoding.detection.outcome, proof.clause, gating)
+        };
+        let gating_of =
+            |macros: &[(&str, &str)], libc: &str| gating_under(Verdict::ProbeInvalid, macros, libc);
+        let unanswered: &[(&str, &str)] = &[("_FORTIFY_SOURCE", "3"), ("__OPTIMIZE__", "1")];
+
+        let (outcome, clause, gating) = gating_of(unanswered, "musl");
+        assert_eq!(outcome, probe::Outcome::Indeterminate);
+        assert_eq!(clause, crate::predicate::OTHERWISE);
+        let gating = gating.expect("musl is declared and nothing answered");
+        assert_eq!(gating.rule, report::gating_rule::LIBC_DECLARED);
+        assert_eq!(gating.rule.verdict(), Verdict::Unsupported);
+        assert_eq!(gating.libc.as_deref(), Some("musl"));
+        assert!(gating.reason.contains("musl"), "{}", gating.reason);
+
+        let (_, _, undeclared) = gating_of(unanswered, "glibc");
+        assert!(
+            undeclared.is_none(),
+            "glibc is not declared: {undeclared:?}"
+        );
+        // A request chard's integer reading does not read: a clause withholds it.
+        let (outcome, clause, decided) = gating_of(
+            &[("_FORTIFY_SOURCE", "three"), ("__OPTIMIZE__", "1")],
+            "musl",
+        );
+        assert_eq!(outcome, probe::Outcome::Indeterminate);
+        assert_ne!(clause, crate::predicate::OTHERWISE);
+        assert!(decided.is_none(), "{decided:?}");
+        // A FreeBSD that implements the request and did not answer is the control's failure.
+        let (outcome, clause, freebsd) = gating_of(
+            &[
+                ("__FreeBSD__", "15"),
+                ("_FORTIFY_SOURCE", "3"),
+                ("__OPTIMIZE__", "1"),
+            ],
+            "freebsd",
+        );
+        assert_eq!(outcome, probe::Outcome::Indeterminate);
+        assert_eq!(clause, crate::predicate::OTHERWISE);
+        assert!(freebsd.is_none(), "{freebsd:?}");
+        // The rule stands in for a withheld triple alone: a verdict the triple earned is left.
+        for verdict in [Verdict::On, Verdict::Off, Verdict::Indeterminate] {
+            let (_, _, earned) = gating_under(verdict, unanswered, "musl");
+            assert!(earned.is_none(), "{}: {earned:?}", verdict.as_str());
+        }
+    }
+
+    /// `libc_unanswered`'s own bounds: the one check, a declared libc other than FreeBSD's,
+    /// and a positive control that read `indeterminate` at no clause. Each row but the first
+    /// leaves the cell as it was.
+    #[test]
+    fn libc_unanswered_gates_fortify_effective_alone_and_only_where_nothing_answered() {
+        use probe::Outcome::{Absent, Indeterminate, Present};
+
+        let effective = check_named("fortify-effective");
+        let requested = check_named("fortify-requested");
+        assert!(
+            requested.gate.libc_unsupported.contains(&"musl"),
+            "the other check's gate lists musl too, so the row turns on the check alone"
+        );
+        let rows = [
+            (
+                "nothing answered",
+                effective,
+                "musl",
+                Some(Indeterminate),
+                true,
+                true,
+            ),
+            (
+                "another check",
+                requested,
+                "musl",
+                Some(Indeterminate),
+                true,
+                false,
+            ),
+            (
+                "an absent control",
+                effective,
+                "musl",
+                Some(Absent),
+                true,
+                false,
+            ),
+            (
+                "a control that showed it",
+                effective,
+                "musl",
+                Some(Present),
+                true,
+                false,
+            ),
+            (
+                "a control that was not read",
+                effective,
+                "musl",
+                None,
+                true,
+                false,
+            ),
+            (
+                "a clause decided",
+                effective,
+                "musl",
+                Some(Indeterminate),
+                false,
+                false,
+            ),
+            (
+                "a libc not declared",
+                effective,
+                "glibc",
+                Some(Indeterminate),
+                true,
+                false,
+            ),
+            (
+                "FreeBSD's libc",
+                effective,
+                "freebsd",
+                Some(Indeterminate),
+                true,
+                false,
+            ),
+        ];
+        for (name, check, libc, positive, fell_through, gated) in rows {
+            assert_eq!(
+                report::libc_unanswered(check, libc, positive, fell_through).is_some(),
+                gated,
+                "{name}"
             );
         }
     }

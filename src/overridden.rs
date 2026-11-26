@@ -97,7 +97,7 @@ pub fn clang_protector_level(word: &str) -> Option<u8> {
 /// The level a `by` word of the clang shape names: `-stack-protector N`, for the four levels
 /// [`clang_protector_level`] knows, each spelled one way. `None` for any other word, a
 /// number clang does not name (`4`) or another spelling of one it does (`02`) among them.
-fn named_level(by: &str) -> Option<u8> {
+pub(crate) fn named_level(by: &str) -> Option<u8> {
     (0..=3).find(|level| by == format!("-stack-protector {level}"))
 }
 

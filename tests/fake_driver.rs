@@ -14387,6 +14387,381 @@ fn a_clang_wrapper_that_appends_is_named_by_what_cc1_resolved() {
     assert_eq!(named, 3, "the three checks were read");
 }
 
+/// The path of `clang` on `PATH`, or `None` with the gap announced for `arm`.
+fn clang_on_path(arm: &str) -> Option<String> {
+    let found = Command::new("sh")
+        .args(["-c", "command -v clang"])
+        .output()
+        .expect("sh is available");
+    let clang = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+    if !found.status.success() || clang.is_empty() {
+        common::capability_gap(arm, "no clang on PATH");
+        return None;
+    }
+    Some(clang)
+}
+
+/// A clang whose default stack-protector level is strong gives `-fstack-protector` no less,
+/// as Alpine's clang 23.1.2 did (measured 2026-11-25: `-stack-protector 2` under the word,
+/// with and without its configuration file, and no canary under `-fno-stack-protector`), so
+/// the negative control of `ssp-covers-small-arrays` showed the canary and chard 0.2.0
+/// withheld the cell. `strong` stands for that default over the host's clang: with no
+/// protector word the level is strong, and the basic word is raised to it. The control is
+/// built again with `-fno-stack-protector`, which does not show the canary, and the cell reads
+/// the measured build beside the control as its own flags built it. `always` raises every
+/// level, `-fno-stack-protector` too: no control turns the canary off, and the cell is
+/// withheld as it was.
+#[test]
+fn a_clang_that_raises_the_basic_protector_reads_small_array_coverage_as_forced() {
+    let arm = "a clang whose default stack-protector level is strong";
+    if !can_run("that a protector level clang raises a control to reads as forced") {
+        return;
+    }
+    let Some(clang) = clang_on_path(arm) else {
+        return;
+    };
+    let work = common::Work::new("fakedriver", "clang-strong-default");
+    let args = [
+        "--profile",
+        "bare",
+        "--probe",
+        "ssp-small-array",
+        "--probe",
+        "stack-canary",
+    ];
+    let run = |name: &str, script: &str| {
+        let dir = work.dir().join(format!("{name}-run"));
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let driver = fake_driver_named(work.dir(), name, &clang, script);
+        let report = measure(&driver, &dir, &args);
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        report
+    };
+    let basic = serde_json::json!(["-fstack-protector", "--param", "ssp-buffer-size=8"]);
+    let raised = serde_json::json!({ "flag": "-fstack-protector", "by": "-stack-protector 2" });
+
+    let plain = run("plain", r#"exec "$REAL" "$@""#);
+    let (cell, _) = cell_and_rule(&plain, "ssp-covers-small-arrays");
+    if cell["controls"]["discriminating"] != true || cell["verdict"] != "off" {
+        common::capability_gap(
+            arm,
+            "the host's clang does not read small-array coverage off by its own controls",
+        );
+        return;
+    }
+    assert!(cell["controls"]["forced_negative"].is_null(), "{cell}");
+
+    let strong = run(
+        "strong",
+        r#"last=
+for a in "$@"; do
+  case "$a" in
+    -fno-stack-protector|-fstack-protector|-fstack-protector-strong|-fstack-protector-all) last=$a ;;
+  esac
+done
+case "$last" in
+  "") exec "$REAL" -fstack-protector-strong "$@" ;;
+  -fstack-protector) exec "$REAL" "$@" -fstack-protector-strong ;;
+esac
+exec "$REAL" "$@""#,
+    );
+    let (cell, rule) = cell_and_rule(&strong, "ssp-covers-small-arrays");
+    assert_eq!(rule, None, "{cell}");
+    assert_eq!(cell["verdict"], "on", "{cell}");
+    let controls = &cell["controls"];
+    assert_eq!(controls["discriminating"], true, "{controls}");
+    assert_eq!(controls["positive"]["outcome"], "present", "{controls}");
+    let (forced, negative) = (&controls["forced_negative"], &controls["negative"]);
+    assert_eq!(forced["outcome"], "present", "{controls}");
+    assert_eq!(forced["flags"], basic, "{controls}");
+    assert_eq!(forced["overridden"], raised, "{controls}");
+    assert_eq!(negative["outcome"], "absent", "{controls}");
+    assert_eq!(
+        negative["flags"],
+        serde_json::json!(["-fno-stack-protector", "--param", "ssp-buffer-size=8"]),
+        "{controls}"
+    );
+    for key in ["overridden", "overridden_unread"] {
+        assert!(negative[key].is_null(), "{controls}");
+    }
+    assert_eq!(
+        negative["build"]["argv"][0], forced["build"]["argv"][0],
+        "the named driver built both: {controls}"
+    );
+    // The check whose own control is `-fno-stack-protector` needs no second control.
+    let (canary, _) = cell_and_rule(&strong, "canary-emitted");
+    assert_eq!(canary["verdict"], "on", "{canary}");
+    assert!(canary["controls"]["forced_negative"].is_null(), "{canary}");
+
+    let always = run("always", r#"exec "$REAL" "$@" -fstack-protector-strong"#);
+    let (cell, _) = cell_and_rule(&always, "ssp-covers-small-arrays");
+    assert_eq!(cell["verdict"], "probe-invalid", "{cell}");
+    let controls = &cell["controls"];
+    assert_eq!(
+        controls["withheld_because"], "negative-overridden",
+        "{controls}"
+    );
+    assert!(controls["forced_negative"].is_null(), "{controls}");
+    assert_eq!(controls["negative"]["flags"], basic, "{controls}");
+    assert_eq!(controls["negative"]["overridden"], raised, "{controls}");
+}
+
+/// The six probes of the seven fortify checks.
+const FORTIFY_PROBES: [&str; 6] = [
+    "toolchain-macros",
+    "fortify-printf-flag",
+    "fortify-known-object",
+    "fortify-dynamic-object",
+    "fortify-subobject",
+    "fortify-percent-n",
+];
+
+/// A wrapper that defines `_FORTIFY_SOURCE` after the command line, as nixpkgs' compiler
+/// wrapper does, leaves no flag that turns fortify off, and chard 0.2.0 withheld the fortify
+/// checks of both its compilers under `negative-overridden` (measured 2026-11-25, nixpkgs
+/// 25.11: gcc 14.3.0 at level 3 and clang 21.1.7 at level 2). No real nixpkgs toolchain is run
+/// here: a wrapper of that shape over the host's compiler stands for it. Its listing names no
+/// driver behind it that builds the controls, as clang's never does; for gcc the listing is
+/// made to name the wrapper itself. Each negative control is built again with a header chard
+/// writes, which sets the macro after every `-D` of the command line, and each check the
+/// host's own controls discriminate reads the measured build beside the control as its flags
+/// built it. A wrapper that sets the macro in a header of its own, after chard's, is turned
+/// off by nothing, and its cells are withheld as before.
+#[expect(
+    clippy::too_many_lines,
+    reason = "two compilers, the plain run each is read against, and the wrapper nothing answers"
+)]
+#[test]
+fn a_fortify_level_set_after_the_command_line_is_answered_in_the_source() {
+    if !can_run("that a _FORTIFY_SOURCE a wrapper defines last reads as forced") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "fortify-after");
+    let mut args = vec!["--profile", "bare-optimized"];
+    args.extend(FORTIFY_PROBES.iter().flat_map(|p| ["--probe", p]));
+    let run = |name: &str, real: &str, script: &str| {
+        let dir = work.dir().join(format!("{name}-run"));
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let driver = fake_driver_named(work.dir(), name, real, script);
+        let report = measure(&driver, &dir, &args);
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        (report, dir)
+    };
+    let checks = [
+        "fortify-requested",
+        "fortify-effective",
+        "fortify-printf-flag",
+        "fortify-enforced-known",
+        "fortify-enforced-dynamic",
+        "fortify-level-ge-2-subobject",
+        "fortify-level-ge-2-percent-n",
+    ];
+    // The wrapper's words after the command line, and the listing with the wrapper named as
+    // the driver that printed it, which a gcc with the words compiled in would print.
+    let appends = |level: u8| {
+        format!(
+            r#"case " $* " in
+  *" -### "*)
+    "$REAL" "$@" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE={level} 2>&1 \
+      | sed "s|^COLLECT_GCC=.*|COLLECT_GCC=$0|" >&2
+    exit 0 ;;
+esac
+exec "$REAL" "$@" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE={level}"#
+        )
+    };
+    let mut compilers = vec![("cc", real_cc(), 3u8)];
+    if let Some(clang) = clang_on_path("a clang wrapper that defines _FORTIFY_SOURCE last") {
+        compilers.push(("clang", clang, 2));
+    }
+    let mut forced = 0;
+    for (name, real, level) in &compilers {
+        let (plain, _) = run(&format!("{name}-plain"), real, r#"exec "$REAL" "$@""#);
+        if plain["environment"]["libc"]["impl"] != "glibc" {
+            common::capability_gap(
+                "a wrapper that defines _FORTIFY_SOURCE last",
+                "the host's C library is not glibc, whose fortify levels the rows are",
+            );
+            return;
+        }
+        let (wrapped, dir) = run(&format!("{name}-wrapped"), real, &appends(*level));
+        for check in checks {
+            let at = format!("{name} {check}");
+            let own = &observation(&plain, check)["controls"];
+            assert!(own["forced_negative"].is_null(), "{at}: {own}");
+            let cell = observation(&wrapped, check);
+            let controls = &cell["controls"];
+            // A check the compiler's own controls do not discriminate, or whose positive
+            // control asks for more than the wrapper's level, is not this test's.
+            if own["discriminating"] != true || controls["positive"]["outcome"] != "present" {
+                assert!(controls["forced_negative"].is_null(), "{at}: {controls}");
+                continue;
+            }
+            assert!(
+                ["on", "partial"].contains(&cell["verdict"].as_str().unwrap_or_default()),
+                "{at}: {cell}"
+            );
+            assert_eq!(controls["discriminating"], true, "{at}: {controls}");
+            let (was, negative) = (&controls["forced_negative"], &controls["negative"]);
+            assert_eq!(was["outcome"], "present", "{at}: {controls}");
+            assert_eq!(was["flags"], own["negative"]["flags"], "{at}: {controls}");
+            assert_eq!(
+                was["overridden"]["by"],
+                format!("-D_FORTIFY_SOURCE={level}"),
+                "{at}: {controls}"
+            );
+            assert_eq!(negative["outcome"], "absent", "{at}: {controls}");
+            let header = format!("chard_negative_{}.h", check.replace('-', "_"));
+            let mut restated: Vec<Value> = was["flags"].as_array().expect("flags").clone();
+            restated.extend([Value::from("-include"), Value::from(header.as_str())]);
+            assert_eq!(negative["flags"], Value::from(restated), "{at}: {controls}");
+            assert_eq!(
+                negative["build"]["argv"][0], was["build"]["argv"][0],
+                "{at}: the named driver built both: {controls}"
+            );
+            // The header sets the macro as the control's own word does.
+            let asked = was["overridden"]["flag"]
+                .as_str()
+                .expect("the control's word");
+            let value = asked
+                .strip_prefix("-D_FORTIFY_SOURCE=")
+                .unwrap_or_else(|| panic!("{at}: {asked}"));
+            assert_eq!(
+                std::fs::read_to_string(dir.join(&header)).expect("the header chard wrote"),
+                format!("#undef _FORTIFY_SOURCE\n#define _FORTIFY_SOURCE {value}\n"),
+                "{at}"
+            );
+            forced += 1;
+        }
+    }
+    assert!(
+        forced >= 4,
+        "the checks every glibc toolchain discriminates were read as forced: {forced}"
+    );
+
+    // A header of the wrapper's own, after chard's: no control turns fortify off.
+    let own_header = work.dir().join("wrapper_fortify.h");
+    std::fs::write(
+        &own_header,
+        "#undef _FORTIFY_SOURCE\n#define _FORTIFY_SOURCE 2\n",
+    )
+    .expect("the wrapper's header");
+    let (name, real, _) = &compilers[0];
+    let in_source = format!(
+        r#"case " $* " in
+  *" -### "*)
+    "$REAL" "$@" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 2>&1 \
+      | sed "s|^COLLECT_GCC=.*|COLLECT_GCC=$0|" >&2
+    exit 0 ;;
+esac
+exec "$REAL" "$@" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -include '{}'"#,
+        own_header.display()
+    );
+    let (unanswered, _) = run(&format!("{name}-in-source"), real, &in_source);
+    let cell = observation(&unanswered, "fortify-enforced-known");
+    assert_eq!(cell["verdict"], "probe-invalid", "{cell}");
+    let controls = &cell["controls"];
+    assert_eq!(
+        controls["withheld_because"], "negative-overridden",
+        "{controls}"
+    );
+    assert!(controls["forced_negative"].is_null(), "{controls}");
+    assert_eq!(
+        controls["negative"]["overridden"]["by"], "-D_FORTIFY_SOURCE=2",
+        "{controls}"
+    );
+
+    // A wrapper that refuses chard's header: the restated control never builds, and a control
+    // that did not build shows nothing either way. The cells are withheld as before, on every
+    // channel: the macro checks, the object and the run.
+    let refuses = format!(
+        r#"for a in "$@"; do
+  case "$a" in chard_negative_*) echo "fakecc: error: $a: refused" >&2; exit 1 ;; esac
+done
+{}"#,
+        appends(2)
+    );
+    let (refused, _) = run(&format!("{name}-refuses-header"), real, &refuses);
+    for check in [
+        "fortify-requested",
+        "fortify-effective",
+        "fortify-printf-flag",
+        "fortify-enforced-known",
+    ] {
+        let cell = observation(&refused, check);
+        assert_eq!(cell["verdict"], "probe-invalid", "{check}: {cell}");
+        let controls = &cell["controls"];
+        assert_eq!(
+            controls["withheld_because"], "negative-overridden",
+            "{check}: {controls}"
+        );
+        assert!(controls["forced_negative"].is_null(), "{check}: {controls}");
+    }
+}
+
+/// A positive control a wrapper silences is no `off`. Wolfi's specs file sets
+/// `-fno-strict-overflow` after the command line, which cancels `-ftrapv`: under it gcc 16
+/// called no trapping helper and the overflow wrapped (measured 2026-11-25 with the file
+/// `openssf-compiler-options` ships for gcc 16). The compiler behind the wrapper builds
+/// controls that discriminate, and the cells are withheld all the same: the detector was not
+/// seen to work on what the wrapper builds, and silence there is never `off`. Needs gcc 15
+/// or later on x86_64, the spec's own bounds; elsewhere the gap is announced.
+#[test]
+fn a_flag_wolfis_gcc_wrapper_cancels_is_withheld_and_never_off() {
+    if !can_run("that a flag a gcc wrapper's specs file cancels is withheld") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "wolfi-cancelled");
+    let spec = work.dir().join("openssf.spec");
+    std::fs::write(&spec, WOLFI_SELF_SPEC).expect("the specs file");
+    let driver = fake_driver(
+        work.dir(),
+        &format!(r#"exec "$REAL" -specs '{}' "$@""#, spec.display()),
+    );
+    let checks = ["trapv-helper-called", "trapv-trapped"];
+    let run = |name: &str, driver: &Path| {
+        let dir = work.dir().join(name);
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let probes = ["--probe", "trapv-helper", "--probe", "trapv"];
+        let report = measure(
+            driver,
+            &dir,
+            &[&["--profile", "bare"], &probes[..]].concat(),
+        );
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        report
+    };
+
+    let plain = run("plain", Path::new(&real_cc()));
+    if gcc_major(&plain).is_none_or(|major| major < 15) || !targets_x86_64(&plain) {
+        common::capability_gap(
+            "Wolfi's gcc specs file cancelling -ftrapv",
+            "the host's cc is not gcc 15 or later on x86_64, which the spec's words need",
+        );
+        return;
+    }
+    let wrapped = run("wrapped", &driver);
+    for check in checks {
+        let own = observation(&plain, check);
+        assert_eq!(own["verdict"], "off", "{check}: {own}");
+        assert_eq!(own["controls"]["discriminating"], true, "{check}: {own}");
+        let cell = observation(&wrapped, check);
+        assert_eq!(cell["verdict"], "probe-invalid", "{check}: {cell}");
+        let controls = &cell["controls"];
+        assert_eq!(
+            controls["withheld_because"], "positive-silent",
+            "{check}: {controls}"
+        );
+        assert_eq!(
+            controls["positive"]["outcome"], "absent",
+            "{check}: {controls}"
+        );
+        assert!(controls["forced_negative"].is_null(), "{check}: {controls}");
+    }
+}
+
 #[test]
 fn optimized_gcc_builds_answer_by_the_flag() {
     if !can_run("that zero-init-padding-bits answers optimized gcc builds") {

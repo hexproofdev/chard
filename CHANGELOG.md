@@ -65,10 +65,11 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
 8. Where the driver is a wrapper around gcc that sets a flag after the command line, expect the
    measured build's reading, `on` for a protection it forces, where 0.2.0 read `probe-invalid`
    under `negative-also-shows` or `negative-overridden`. Read `controls.forced_negative`, present
-   on exactly those cells, for the negative control as the wrapper built it. Beside it
+   on those cells, for the negative control as the wrapper built it. Beside it
    `controls.positive`, `negative` and `regime_negative` are built by the driver behind the
    wrapper, which each one's `build.argv` names. A cell reads `probe-invalid` as before where
-   gcc's listing names no other driver, or the driver it names shows the observable too.
+   gcc's listing names no other driver, or the driver it names shows the observable too, and 18
+   does not apply.
 9. Where `profile.rejected_flags` is present, read `profile_flags_removed` on an observation
    before taking its verdict as the profile's: it names each flag removed from a list the
    check's builds carry that the OpenSSF guide lists the check under. Under a compiler that
@@ -138,6 +139,24 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     unoptimized build, the cell reads `probe-invalid` as before. Under `measure
     --fail-on-missing` the cell no longer counts as missing. Add the rule where a list of
     rules is fixed.
+18. Where no driver behind tells, the driver's compile command sets a negative control's flag
+    otherwise and the measured build shows the observable, expect the measured build's reading
+    where 0.2.0 read `probe-invalid` under `negative-overridden`: `ssp-covers-small-arrays`
+    under a clang whose default stack-protector level is strong, as Alpine's is, and any check
+    whose negative control sets a macro, under a wrapper that defines the macro after the
+    command line, under clang as under gcc: the fortify checks where it defines
+    `_FORTIFY_SOURCE` and the build optimizes, and `cxx-hardening-requested` where it defines
+    `_GLIBCXX_ASSERTIONS`. `fortify-enforced-dynamic` stays `probe-invalid` under
+    `positive-overridden` where the wrapper's level is below 3. `controls.forced_negative` is
+    the control as its own flags built it, and `controls.negative` the same control restated
+    and built by the same driver: with `-fno-stack-protector`, or with the control's flags
+    followed by `-include` and a header chard writes that sets the macro. `controls.positive`
+    is the named driver's.
+19. On a C library with no `_FORTIFY_SOURCE` implementation, as musl without fortify-headers,
+    expect `fortify-effective` to read `unsupported` with `gating.rule` `libc-declared`, as the
+    other fortify checks but `fortify-requested` do there, where 0.2.0 read `probe-invalid`
+    under `positive-indeterminate`. On OpenBSD `fortify-level-ge-2-percent-n` is the exception
+    and reads `probe-invalid` as before: its `printf` aborts on `%n`.
 
 ## 0.2.0
 

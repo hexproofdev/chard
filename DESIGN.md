@@ -67,9 +67,23 @@ ran: gcc prints the path it was run as (`COLLECT_GCC`). Where that is another fi
 the same `--version` line, chard builds the arms again with it. Where those arms discriminate,
 the detector works and the toolchain forces the observable on. The check then takes the
 measured build's verdict, `controls` holds the arms the driver behind built, and
-`controls.forced_negative` holds the negative arm as the named driver built it. In every other
-case the check is `probe-invalid` as above: the listing names no other driver, as clang's
-never does, or the driver behind shows the observable too.
+`controls.forced_negative` holds the negative arm as the named driver built it.
+
+Where the listing names no other driver, as clang's never does, or the driver behind shows the
+observable too, and the driver's compile command shows the cause
+(`controls.negative.overridden`), chard states the negative arm in a way the toolchain does not
+set again. clang raises `-fstack-protector` to its default level where that is higher, as
+Alpine's does, so the arm is built with `-fno-stack-protector`. A wrapper that defines
+`_FORTIFY_SOURCE` after the command line, as nixpkgs' does, is answered in the source: the arm
+is built with `-include` and a header chard writes, which sets the macro as the arm's flag
+does. Where the restated arm does not show the observable, the check takes the measured
+build's verdict, `controls.negative` is the restated arm and `controls.forced_negative` the arm
+as its own flags built it. In every other case the check is `probe-invalid` as above.
+
+A flag a wrapper cancels is not read this way. The same specs file's `-fno-strict-overflow`
+cancels `-ftrapv`, so the positive arm is silent, and the check stays `probe-invalid` though
+the driver behind shows the observable: the detector was not seen to work on what the wrapper
+builds, and silence there is never `off`.
 
 **The controls carry none of the profile's hardening flags.** They ask whether the detector can
 tell on from off on this toolchain. Built on the profile, they would ask whether the profile lets

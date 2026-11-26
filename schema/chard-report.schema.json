@@ -3195,7 +3195,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Exactly the check's declared negative control list, with no profile flag; fixed when the triple is decided. `[]` means the clean build stood in as the negative sample, for a check that declares no negative control."
+              "description": "Exactly the check's declared negative control list, with no profile flag; fixed when the triple is decided. `[]` means the clean build stood in as the negative sample, for a check that declares no negative control. One exception: beside a `forced_negative` the same driver built, this is that list restated, as `forced_negative` describes (`-fno-stack-protector` for each stack-protector word, or the list followed by `-include` and the header chard wrote), and `forced_negative.flags` is the declared list."
             },
             "build": {
               "$ref": "#/$defs/build_record",
@@ -3318,7 +3318,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "`negative.flags`."
+              "description": "The negative control's own flags: `negative.flags` where the driver behind built `negative`, and the flags `negative.flags` restates where the named driver built both."
             },
             "build": {
               "$ref": "#/$defs/build_record",
@@ -3345,7 +3345,7 @@
               "description": "Why the compile command the driver lists under this arm's flags could not be read. Never beside `overridden`."
             }
           },
-          "description": "The toolchain forces the observable on. The negative control as the named driver built it, which showed the observable against its own flags as the positive control and the measured build did, where the driver behind the named one built a triple that discriminates. The driver behind is the one gcc's `-###` listing under the arm's flags names as `COLLECT_GCC`, where that is another file than the named driver and both print the same first line for `--version`. Beside this key, `positive`, `negative` and `regime_negative` are the arms the driver behind built (each one's `build.argv` begins with it), and the verdict is the measured build's reading, which the named driver built. Absent on every other triple, one whose named driver has no driver behind it or whose driver behind shows the observable too among them: those withhold under `withheld_because`."
+          "description": "The toolchain forces the observable on. The negative control as the named driver built it, which showed the observable against its own flags as the positive control and the measured build did, where the same control built another way did not show it. One of two ways. The driver behind the named one built a triple that discriminates: the driver behind is the one gcc's `-###` listing under the arm's flags names as `COLLECT_GCC`, where that is another file than the named driver and both print the same first line for `--version`, and beside this key `positive`, `negative` and `regime_negative` are the arms it built (each one's `build.argv` begins with it). Or, where no driver behind did and this arm's `overridden` names the cause, the named driver built the control restated, and `negative` is that arm under its own `flags` beside the named driver's `positive`: where clang resolved the arm's stack-protector word to a higher level (`by` is `-stack-protector N`), each protector word is `-fno-stack-protector`; where a `-D` or `-U` of the arm's macro stands after the arm's own, the arm's flags are followed by `-include chard_negative_<check>.h`, the check's id with `_` for `-`, a header chard writes that holds `#undef NAME` and, for a `-DNAME=VALUE`, `#define NAME VALUE`. The verdict is the measured build's reading, which the named driver built. Absent on every other triple, one that no driver behind and no restatement turns off among them: those withhold under `withheld_because`."
         },
         "discriminating": {
           "type": "boolean",

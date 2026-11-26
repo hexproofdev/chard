@@ -467,7 +467,10 @@ pub struct Controls {
     /// flag that turns it off does not. Then `positive`, `negative` and `regime_negative`
     /// are the driver behind's, as each one's `build.argv` says, and this arm carries its
     /// flags, outcome, detail, build, run and what the driver's compile command showed of
-    /// its flag, and nothing else. `None` on every other triple.
+    /// its flag, and nothing else. Where no driver behind told and the named driver built
+    /// the control stated another way ([`crate::forced::restated`]) without the observable,
+    /// `negative` is that arm, under its own flags, and `positive` stays the named driver's.
+    /// `None` on every other triple.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forced_negative: Option<Box<ControlArm>>,
     /// Whether the triple licensed a verdict, and if not, why. Publishes as
@@ -1239,7 +1242,9 @@ pub mod gating_rule {
         /// by default under `execution-mode-assumed`, whose reason quotes the observation.
         ExecutionMode,
         /// The positive arm's `absent` outcome, beside chard's declaration of the C library
-        /// or compiler family.
+        /// or compiler family. For `fortify-effective` under `libc-declared`, an
+        /// `indeterminate` at no clause of the predicate stands for it
+        /// ([`super::libc_unanswered`]).
         DeclaredAndSilent,
         /// A line of the named arm's `build.stderr`, quoted verbatim, which the consistency
         /// rule `gating-rejection-absent-from-arm-stderr` reads back.
@@ -1452,11 +1457,13 @@ pub mod gating_rule {
         arms: &[],
         evidence: Evidence::ExecutionMode,
     };
-    /// A libc declared not to implement the mechanism, whose positive control showed it.
+    /// A libc declared not to implement the mechanism, whose positive control showed it: the
+    /// control read `absent`, or for `fortify-effective` nothing answered it
+    /// ([`super::libc_unanswered`]).
     pub const LIBC_DECLARED: Rule = Rule {
         id: "libc-declared",
         premise: ToolchainFact,
-        statement: "forced on, absent, and the libc is declared",
+        statement: "forced on, absent or unanswered, and the libc is declared",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
         evidence: Evidence::DeclaredAndSilent,
@@ -4839,6 +4846,48 @@ pub fn libc_limitation(check: &Check, libc: &str, positive: Option<Outcome>) -> 
         needs_vm: check.gate.needs_vm,
         reason: format!(
             "{} was forced on and produced no observable, and {libc} is not known to implement it",
+            check.flag
+        ),
+    })
+}
+
+/// The check [`libc_unanswered`] gates: the one whose observable is the level a C library's
+/// own headers settle on.
+pub const FORTIFY_EFFECTIVE_CHECK: &str = "fortify-effective";
+
+/// [`libc_limitation`] for `fortify-effective` on a C library with no implementation to
+/// answer: the positive control, forced on, reads `indeterminate` at no clause of the
+/// predicate (`fell_through`), since no implementation identified itself in its macros, where
+/// the sibling fortify checks' positive controls read `absent`. The libc is declared, so
+/// nothing was there to identify itself, and the check is `unsupported` as they are, as
+/// musl 1.2.6 without fortify-headers read on Void Linux (measured 2026-11-25). An
+/// `indeterminate` a clause decided, a macro it could not read among them, is left withheld.
+/// So is FreeBSD's libc, which implements the request from release 15: its own clauses and
+/// [`freebsd_gating`] say which release lacks what, and a release that has it and did not
+/// answer is the control's failure.
+#[must_use]
+pub fn libc_unanswered(
+    check: &Check,
+    libc: &str,
+    positive: Option<Outcome>,
+    fell_through: bool,
+) -> Option<Gating> {
+    if check.id != FORTIFY_EFFECTIVE_CHECK
+        || !check.gate.libc_unsupported.contains(&libc)
+        || libc == "freebsd"
+        || positive != Some(Outcome::Indeterminate)
+        || !fell_through
+    {
+        return None;
+    }
+    Some(Gating {
+        rule: gating_rule::LIBC_DECLARED,
+        arch: None,
+        libc: Some(libc.to_owned()),
+        needs_vm: check.gate.needs_vm,
+        reason: format!(
+            "{} was forced on and no implementation identified itself in the positive \
+             control's macros, and {libc} is not known to implement it",
             check.flag
         ),
     })
@@ -12907,27 +12956,34 @@ fn overridden_agrees(o: &Observation, c: &Controls) -> Vec<Contradiction> {
 }
 
 /// A contradiction where `c` publishes a `forced_negative` no forced reading could have: the
-/// arm shows the observable under the flags of a `negative` that does not, beside a triple
-/// that discriminated and a verdict other than `off`, and another driver built it than built
-/// `negative`. Its `overridden` finding, where it has one, stands beside its own flags.
+/// arm shows the observable beside a triple that discriminated and a verdict other than
+/// `off`, and `negative` is the same control built so that it does not, under the arm's
+/// flags by another driver, or by the arm's driver under the flags that restate the arm's,
+/// as its own `overridden` finding licenses ([`crate::forced::restated`]). Its `overridden`
+/// finding, where it has one, stands beside its own flags.
 fn forced_agrees(o: &Observation, c: &Controls) -> Option<Contradiction> {
     fn program(arm: &ControlArm) -> Option<&String> {
         arm.build.as_ref().and_then(|b| b.argv.first())
     }
     let forced = c.forced_negative.as_deref()?;
-    let stray = forced
+    let found = forced
         .overridden
         .as_ref()
-        .and_then(crate::overridden::Listed::found)
-        .is_some_and(|found| !crate::overridden::stands(found, &forced.flags));
+        .and_then(crate::overridden::Listed::found);
+    let stray = found.is_some_and(|found| !crate::overridden::stands(found, &forced.flags));
+    let restated = found
+        .and_then(|found| crate::forced::restated(found, &forced.flags, &o.check))
+        .is_some_and(|restated| restated.flags == c.negative.flags);
+    let same_flags = forced.flags == c.negative.flags;
+    let same_driver = program(forced).is_some_and(|p| Some(p) == program(&c.negative));
     let why = if !c.discriminating() {
         "the triple beside it did not discriminate"
     } else if forced.outcome != Some(Outcome::Present) {
         "the arm does not show the observable"
-    } else if forced.flags != c.negative.flags {
-        "the arm's flags are not the negative control's"
-    } else if program(forced).is_some() && program(forced) == program(&c.negative) {
-        "the driver that built the arm built the negative control too"
+    } else if same_flags && same_driver {
+        "the driver that built the arm built the negative control too, under the same flags"
+    } else if !(same_flags || same_driver && restated) {
+        "the negative control's flags are neither the arm's nor the arm's restated by the driver that built it"
     } else if o.verdict == Verdict::Off {
         "the measured build does not show the observable"
     } else if stray {
@@ -29703,6 +29759,142 @@ mod tests {
                     .iter()
                     .any(|c| c.property.ends_with("controls.forced_negative")),
                 "{name}: {found:?}"
+            );
+        }
+    }
+
+    /// A build record of a compile that ran `argv` and exited 0.
+    fn build_record_of(argv: &[&str]) -> BuildRecord {
+        let mut record = stderr_record(0, "");
+        record.argv = argv.iter().map(|w| (*w).to_owned()).collect();
+        record
+    }
+
+    /// A forced negative control beside a `negative` the same driver built is held to the
+    /// restatement its own finding licenses: the flags `forced::restated` makes of the arm's,
+    /// and no others.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the nine rows, one triple each, read top to bottom"
+    )]
+    #[test]
+    fn a_restated_negative_control_is_held_to_the_forced_arms_finding() {
+        use Outcome::{Absent, Present};
+
+        let words = |flags: &[&str]| flags.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let built_by = |driver: &str, flags: &[&str], outcome| {
+            let mut arm = published_arm(Some(outcome));
+            arm.flags = words(flags);
+            arm.build = Some(build_record_of(&[driver, "probe.c"]));
+            arm
+        };
+        let finding = |flag: &str, by: &str| {
+            Some(crate::overridden::Listed::Overridden(
+                crate::overridden::Overridden {
+                    flag: flag.to_owned(),
+                    by: by.to_owned(),
+                },
+            ))
+        };
+        let basic: &[&str] = &["-fstack-protector", "--param", "ssp-buffer-size=8"];
+        let none: &[&str] = &["-fno-stack-protector", "--param", "ssp-buffer-size=8"];
+        let off: &[&str] = &["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-O2"];
+        let off_in_source: &[&str] = &[
+            "-U_FORTIFY_SOURCE",
+            "-D_FORTIFY_SOURCE=0",
+            "-O2",
+            "-include",
+            "chard_negative_c.h",
+        ];
+        let raised = || finding("-fstack-protector", "-stack-protector 2");
+        let set_after = || finding("-D_FORTIFY_SOURCE=0", "-D_FORTIFY_SOURCE=3");
+        let cell = |forced_flags: &[&str], record, negative_driver: &str, negative_flags| {
+            let mut o = with_triple(
+                Verdict::On,
+                Some(Present),
+                Some(Absent),
+                None,
+                Discrimination::Discriminating,
+            );
+            let controls = o.controls.as_mut().expect("the triple");
+            controls.negative = built_by(negative_driver, negative_flags, Absent);
+            let mut forced = built_by("cc", forced_flags, Present);
+            forced.overridden = record;
+            controls.forced_negative = Some(Box::new(forced));
+            o
+        };
+        let contradicted = |o: Observation| {
+            controls_agree(&[o], false)
+                .iter()
+                .any(|c| c.property.ends_with("controls.forced_negative"))
+        };
+        // Each row: the forced arm's flags and record, who built `negative` and under which
+        // flags, and whether the report holds together.
+        let rows = [
+            (
+                "a raised level, restated",
+                basic,
+                raised(),
+                "cc",
+                none,
+                true,
+            ),
+            (
+                "a macro set after, restated",
+                off,
+                set_after(),
+                "cc",
+                off_in_source,
+                true,
+            ),
+            (
+                "the driver behind, same flags",
+                basic,
+                raised(),
+                "behind",
+                basic,
+                true,
+            ),
+            (
+                "the same driver, same flags",
+                basic,
+                raised(),
+                "cc",
+                basic,
+                false,
+            ),
+            ("restated with no finding", basic, None, "cc", none, false),
+            (
+                "another driver, other flags",
+                basic,
+                raised(),
+                "behind",
+                none,
+                false,
+            ),
+            (
+                "flags no finding restates",
+                basic,
+                raised(),
+                "cc",
+                off,
+                false,
+            ),
+            ("the header left out", off, set_after(), "cc", off, false),
+            (
+                "a macro finding, the level's flags",
+                off,
+                set_after(),
+                "cc",
+                none,
+                false,
+            ),
+        ];
+        for (name, forced_flags, record, driver, negative_flags, holds) in rows {
+            assert_eq!(
+                !contradicted(cell(forced_flags, record, driver, negative_flags)),
+                holds,
+                "{name}"
             );
         }
     }
