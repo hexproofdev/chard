@@ -113,8 +113,9 @@ The line is left as given, and its builds read `build-failed`, where:
 
 - a refused word selects the target, the runtime, the headers or the linker;
 - the refusal does not single out a whole word: half of a two-word option, one item of a `-Wl,`
-  list of several, one `+` item of a value of several (`gcs` of `pac-ret+gcs`), or a bare `-z`
-  named fewer times than the line hands it to the linker;
+  list of several, one `+` item of a value of several (`gcs` of `pac-ret+gcs`), a bare `-z`
+  named fewer times than the line hands it to the linker, or a flag named on a line that names
+  a second flag of the profile apart from it;
 - every word of `--cxxflags` is refused, since an empty list means the C flags;
 - the line still does not build without the refused words.
 

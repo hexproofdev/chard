@@ -4172,9 +4172,9 @@ fn refusals_among(build: &compile::BuildRecord, supplied: &BTreeSet<&str>) -> Ve
         for flag in rejected {
             if !out.iter().any(|r| r.tool == tool && r.flag == flag) {
                 out.push(FlagRefusal {
-                    tool: tool.to_owned(),
+                    tool: tool.clone(),
                     flag: flag.to_owned(),
-                    line: line.to_owned(),
+                    line: line.clone(),
                 });
             }
         }
@@ -4209,7 +4209,8 @@ const PROFILE_LINE_STEM: &str = "chard-profile-line";
 /// - a refusal does not say which whole word it refuses (`refused_words`): one item of
 ///   a `-Wl,` list of several, or a bare `-z` named fewer times than the line hands it;
 ///   or it refuses one `+` item of a value of several (`gcs` of `pac-ret+gcs`), which is
-///   not read as a refusal of the word (`refused_value`);
+///   not read as a refusal of the word (`refused_value`); or its line names a second flag
+///   of the line apart from the one it refuses (`names_a_flag_aside`);
 /// - every word of `cxxflags` is refused, since an empty list means the C line;
 /// - the line still does not build once nothing it carries is refused, or the driver
 ///   cannot be run.
@@ -4341,9 +4342,10 @@ fn refused_in_line(
 /// - a `-Wl,` word hands the linker several options and the refusals name only some
 ///   (`-Wl,--bogus,-z,relro`: taking the word out would take `-z relro` with it);
 /// - one refused spelling stands in several different words and the line that refused it
-///   names it fewer times than they are. A linker with no `-z` at all names it once for
-///   each `-Wl,-z,` word; one that names it once may mean a single keyword, and its
-///   sentence does not say which.
+///   names it fewer times than they are, or stands several times in one word
+///   (`-Wl,-z,relro,-z,now`) and the line names it fewer times than that. A linker with no
+///   `-z` at all names it once for each time it is handed; one that names it once may mean a
+///   single keyword, and its sentence does not say which.
 fn refused_words<'r>(
     line: &[String],
     refusals: &'r [FlagRefusal],
@@ -4397,10 +4399,20 @@ fn refused_words<'r>(
             .filter_map(|(place, _)| line.get(*place))
             .collect();
         let different = named.iter().collect::<BTreeSet<_>>().len();
+        // How many times each named word hands the refused spelling on: once where the
+        // word is itself the spelling, and once for each item of a `-Wl,` list that is.
+        let handed = |word: &String| {
+            spellings(word)
+                .skip(1)
+                .filter(|piece| *piece == refusal.flag)
+                .count()
+                .max(1)
+        };
         let times = rejection_tokens(&refusal.line)
             .filter(|token| *token == refusal.flag)
             .count();
-        if different > 1 && times < named.len() {
+        let several = different > 1 || named.iter().any(|word| handed(word) > 1);
+        if several && times < named.iter().map(|word| handed(word)).sum() {
             return None;
         }
     }
@@ -4418,9 +4430,9 @@ pub fn profile_flag_refusal(
             "{tool} rejected {}, supplied by the profile not by this check: {line}",
             rejected.join(" ")
         ),
-        line: line.to_owned(),
-        tool: tool.to_owned(),
         flags: rejected.iter().map(|flag| (*flag).to_owned()).collect(),
+        line,
+        tool,
     })
 }
 
@@ -4608,26 +4620,26 @@ fn refused_value<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
     refused
 }
 
+/// Every spelling a driver or linker uses to say it does not know a flag.
+const UNKNOWN_FLAG_PHRASES: [&str; 8] = [
+    "unknown option",
+    "unknown warning option",
+    "unrecognized option",
+    "unrecognized command line option",
+    "unrecognized command-line option",
+    "unknown argument",
+    "unsupported option",
+    "hasn't been enabled",
+];
+
 /// The flags of `supplied` that `line` says its tool does not know, sorted and distinct:
 /// each one the line names beside a phrase for an unknown flag, the `-W` words of gcc's
 /// sentence for a warning it does not have ([`no_such_warning`]), and the one whose value it
 /// refuses ([`refused_value`]).
 fn rejected_by<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
-    // Every spelling a driver or linker uses to say it does not know a flag.
-    const PHRASES: [&str; 8] = [
-        "unknown option",
-        "unknown warning option",
-        "unrecognized option",
-        "unrecognized command line option",
-        "unrecognized command-line option",
-        "unknown argument",
-        "unsupported option",
-        "hasn't been enabled",
-    ];
-
     let lowered = line.to_lowercase();
     let mut rejected: Vec<&'s str> = Vec::new();
-    if PHRASES.iter().any(|p| lowered.contains(p)) {
+    if UNKNOWN_FLAG_PHRASES.iter().any(|p| lowered.contains(p)) {
         rejected.extend(rejection_tokens(line).filter_map(|t| supplied.get(t).copied()));
     }
     rejected.extend(no_such_warning(line, supplied));
@@ -4641,24 +4653,72 @@ fn rejected_by<'s>(line: &str, supplied: &BTreeSet<&'s str>) -> Vec<&'s str> {
 /// *and* names one of `supplied`, as the rejected flags (sorted and distinct), the tool
 /// that said so, and the line. One copy, so the phrase list has one chance to miss a
 /// spelling, not two.
-fn flag_rejection<'a, 's>(
-    build: &'a compile::BuildRecord,
+fn flag_rejection<'s>(
+    build: &compile::BuildRecord,
     supplied: &BTreeSet<&'s str>,
     lines: Lines,
-) -> Option<(Vec<&'s str>, &'a str, &'a str)> {
+) -> Option<(Vec<&'s str>, String, String)> {
     flag_rejections(build, supplied, lines).into_iter().next()
+}
+
+/// Whether `line` names flags of `supplied` beside a phrase for an unknown flag with a word
+/// that is no flag between them (`'-fnew' conflicts with -fstack-protector-strong`): the
+/// sentence refuses one and says something else of the other, and which is which is not
+/// read. A list of refused flags stands together (`unknown options: -z -z --as-needed`), with
+/// any option of the driver's own among them: a word of a list is a dash and then a name, so a
+/// bare `-` or `--` between two flags is no part of one. A suggestion is cut before the line
+/// is read ([`rejection_tokens`]).
+fn names_a_flag_aside(line: &str, supplied: &BTreeSet<&str>) -> bool {
+    let lowered = line.to_lowercase();
+    if !UNKNOWN_FLAG_PHRASES.iter().any(|p| lowered.contains(p)) {
+        return false;
+    }
+    let tokens: Vec<&str> = rejection_tokens(line).collect();
+    let named = |token: &&str| supplied.contains(*token);
+    let (Some(first), Some(last)) = (
+        tokens.iter().position(named),
+        tokens.iter().rposition(named),
+    ) else {
+        return false;
+    };
+    let Some(between) = tokens.get(first..=last) else {
+        return false;
+    };
+    let different = between
+        .iter()
+        .filter(|token| named(token))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let an_option =
+        |token: &&str| token.starts_with('-') && !token.trim_start_matches('-').is_empty();
+    different > 1 && !between.iter().all(an_option)
 }
 
 /// Every line [`flag_rejection`] would accept, in stderr order: the rejected flags as
 /// `supplied` spells them, the tool and the line of each.
-fn flag_rejections<'a, 's>(
-    build: &'a compile::BuildRecord,
+///
+/// Each line is read without its colour: under `-fdiagnostics-color` the escape sequences
+/// stand before a line's `warning:` and around or after the flag it names, so a warning read
+/// as a refusal and a refusal named no flag. The tool and the line are returned without them.
+/// A profile's refusal ([`Lines::Refusals`]) is not read from a line that names a second
+/// flag aside ([`names_a_flag_aside`]).
+fn flag_rejections<'s>(
+    build: &compile::BuildRecord,
     supplied: &BTreeSet<&'s str>,
     lines: Lines,
-) -> Vec<(Vec<&'s str>, &'a str, &'a str)> {
+) -> Vec<(Vec<&'s str>, String, String)> {
     let mut out = Vec::new();
     for line in build.stderr.lines() {
-        if lines == Lines::Refusals && line_is_a_warning_or_note(line) {
+        let uncoloured;
+        let line = if line.contains('\u{1b}') {
+            uncoloured = crate::decode::diag::without_escapes(line);
+            uncoloured.as_str()
+        } else {
+            line
+        };
+        if lines == Lines::Refusals
+            && (line_is_a_warning_or_note(line) || names_a_flag_aside(line, supplied))
+        {
             continue;
         }
         let rejected = rejected_by(line, supplied);
@@ -4676,7 +4736,7 @@ fn flag_rejections<'a, 's>(
                     && !matches!(*head, "warning" | "error" | "note")
             })
             .unwrap_or("the toolchain");
-        out.push((rejected, tool, line.trim()));
+        out.push((rejected, tool.to_owned(), line.trim().to_owned()));
     }
     out
 }
@@ -5809,6 +5869,35 @@ mod tests {
             Some(vec![1]),
             "named once over the one word that hands it on"
         );
+        // One word that hands `-z` on several times is as several words are: a sentence
+        // naming `-z` once has not said which keyword it means.
+        assert_eq!(
+            said(
+                "-O2 -Wl,-z,relro,-z,now",
+                "-z",
+                "ld.lld: error: unknown argument: -z"
+            ),
+            None,
+            "named once over one word that hands it on twice"
+        );
+        assert_eq!(
+            said(
+                "-O2 -Wl,-z,relro,-z,now",
+                "-z",
+                "ld: unknown options: -z -z"
+            ),
+            Some(vec![1]),
+            "named once for each time the word hands it on"
+        );
+        assert_eq!(
+            said(
+                "-Wl,-z,relro,-z,now -O2 -Wl,-z,noexecstack",
+                "-z",
+                "ld: unknown options: -z -z"
+            ),
+            None,
+            "named twice over three"
+        );
 
         // A `-Wl,` list of several options: taken out only where each of them is refused.
         assert_eq!(
@@ -6162,6 +6251,131 @@ mod tests {
         );
         profile.ldflags.clear();
         assert!(profile_flag_refusal(&both, &profile).is_none());
+    }
+
+    /// The lines clang 22.1.8 and gcc 16.2.1 print under `-fdiagnostics-color=always`, byte
+    /// for byte but for the flag's name: the warning opens with an escape sequence, and each
+    /// refusal sets one after or around the flag.
+    #[test]
+    fn a_coloured_line_is_read_as_the_same_line_without_colour() {
+        const WARNED: &str = "\u{1b}[0;1;35mwarning: \u{1b}[0m\u{1b}[1munknown warning option \
+            '-Wchard-no-such' [-Wunknown-warning-option]\u{1b}[0m";
+        const CLANG: &str = "clang: \u{1b}[0;1;31merror: \u{1b}[0m\u{1b}[1munknown argument: \
+            '-Wchard-no-such'\u{1b}[0m";
+        const GCC: &str = "\u{1b}[01m\u{1b}[Kgcc:\u{1b}[m\u{1b}[K \u{1b}[01;31m\u{1b}[Kerror: \
+            \u{1b}[m\u{1b}[Kunrecognized command-line option \u{2018}\u{1b}[01m\u{1b}[K\
+            -Wchard-no-such\u{1b}[m\u{1b}[K\u{2019}";
+        let profile = Profile {
+            id: "explicit".to_owned(),
+            flags_source: "user".to_owned(),
+            cflags: vec!["-O2".to_owned(), "-Wchard-no-such".to_owned()],
+            cxxflags: Vec::new(),
+            ldflags: Vec::new(),
+            toolchain_note: None,
+            rejected_flags: Vec::new(),
+            compiler_environment: compile::CompilerEnvironment::of_this_run(),
+        };
+        assert_eq!(
+            profile_flag_refusals(&build_with_stderr(WARNED), &profile),
+            [],
+            "a coloured warning is a warning"
+        );
+        for (stderr, tool, line) in [
+            (
+                CLANG,
+                "clang",
+                "clang: error: unknown argument: '-Wchard-no-such'",
+            ),
+            (
+                GCC,
+                "gcc",
+                "gcc: error: unrecognized command-line option \u{2018}-Wchard-no-such\u{2019}",
+            ),
+        ] {
+            assert_eq!(
+                profile_flag_refusals(&build_with_stderr(stderr), &profile),
+                [FlagRefusal {
+                    tool: tool.to_owned(),
+                    flag: "-Wchard-no-such".to_owned(),
+                    line: line.to_owned(),
+                }],
+                "{line}"
+            );
+            assert!(
+                control_flag_rejection(&build_with_stderr(stderr), &["-Wchard-no-such"])
+                    .is_some_and(|said| !said.contains('\u{1b}')),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_naming_a_second_profile_flag_aside_refuses_neither() {
+        let profile = Profile {
+            id: "explicit".to_owned(),
+            flags_source: "user".to_owned(),
+            cflags: vec![
+                "-O2".to_owned(),
+                "-fchard-no-such".to_owned(),
+                "-fstack-protector-strong".to_owned(),
+            ],
+            cxxflags: Vec::new(),
+            ldflags: vec!["-Wl,-z,now".to_owned(), "-Wl,--as-needed".to_owned()],
+            toolchain_note: None,
+            rejected_flags: Vec::new(),
+            compiler_environment: compile::CompilerEnvironment::of_this_run(),
+        };
+        let named = |stderr: &str| -> Vec<String> {
+            profile_flag_refusals(&build_with_stderr(stderr), &profile)
+                .into_iter()
+                .map(|refusal| refusal.flag)
+                .collect()
+        };
+        for stderr in [
+            "gcc: error: unrecognized command-line option '-fchard-no-such' conflicts with \
+             -fstack-protector-strong",
+            "gcc: error: unrecognized command-line option '-fchard-no-such', unlike \
+             '-fstack-protector-strong'",
+            // The refused flag named again after the other, and a bare dash between the two.
+            "gcc: error: unrecognized command-line option '-fchard-no-such', unlike \
+             -fstack-protector-strong, -fchard-no-such",
+            "gcc: error: unrecognized command-line option '-fchard-no-such' - \
+             -fstack-protector-strong",
+        ] {
+            assert!(named(stderr).is_empty(), "{stderr}");
+        }
+        // A list of refused flags stands together, an option of the driver's own among them,
+        // a suggestion is cut, and one flag named twice is one flag.
+        assert_eq!(
+            named("ld: unknown options: -z -z --as-needed"),
+            ["--as-needed", "-z"]
+        );
+        assert_eq!(
+            named("ld: unknown options: -z --eh-frame-hdr --as-needed"),
+            ["--as-needed", "-z"]
+        );
+        assert_eq!(
+            named(
+                "clang: error: unknown argument '-fchard-no-such'; did you mean \
+                 '-fstack-protector-strong'?"
+            ),
+            ["-fchard-no-such"]
+        );
+        assert_eq!(
+            named("cc: error: unknown option '-fchard-no-such', as in -fchard-no-such"),
+            ["-fchard-no-such"]
+        );
+        // A control's own refusal is read from such a line as before.
+        assert!(
+            control_flag_rejection(
+                &build_with_stderr(
+                    "gcc: error: unrecognized command-line option '-fchard-no-such' conflicts \
+                     with -fstack-protector-strong"
+                ),
+                &["-fchard-no-such", "-fstack-protector-strong"]
+            )
+            .is_some()
+        );
     }
 
     #[test]

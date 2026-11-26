@@ -53,7 +53,7 @@ pub(crate) fn detect_hardened_warning(ev: &Evidence<'_>) -> Detection {
 /// `text` without its control sequences: ESC `[`, then parameter and intermediate bytes up
 /// to a final byte in `@` to `~`, the form gcc's and clang's colour takes. An ESC that opens
 /// no sequence is kept.
-fn without_escapes(text: &str) -> String {
+pub(crate) fn without_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
