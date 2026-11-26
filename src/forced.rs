@@ -131,6 +131,22 @@ fn listed_command(driver: &Path, flags: &[String], language: &str) -> Option<Vec
     }
 }
 
+/// Whether the compile command gcc's `driver` lists for a build under `flags` sets the option
+/// of each word of `by` with that word ([`crate::overridden::sets`]). The arms the driver
+/// behind a wrapper builds stand for the wrapper only through the words of the control's
+/// command, and the verdict is read from another build, the measured one. A specs file can
+/// add a word only where the control's flag is on the line
+/// (`%{fno-stack-clash-protection:-fstack-clash-protection}`) and other words where it is not,
+/// so the measured build's own command is held to the same words. `false` where the driver
+/// gives no listing or the listing is not one compile command of gcc's.
+#[must_use]
+pub fn sets_each(driver: &Path, flags: &[String], by: &[String], language: &str) -> bool {
+    listed_command(driver, flags, language).is_some_and(|command| {
+        by.iter()
+            .all(|word| crate::overridden::sets(&command, word))
+    })
+}
+
 /// Whether gcc's `driver` lists, for a build under `flags`, a compile command that holds
 /// `-fhardened` ([`crate::overridden::holds_hardened`]).
 #[must_use]
@@ -451,6 +467,17 @@ mod tests {
 
     fn flags(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_driver_that_gives_no_listing_sets_no_word() {
+        let by = flags(&["-fstack-clash-protection"]);
+        assert!(!sets_each(
+            Path::new("/nonexistent/chard/gcc"),
+            &[],
+            &by,
+            "c"
+        ));
     }
 
     /// Two of gcc 16.2.1's compile commands for `-O2 -fno-stack-clash-protection`, cut to the

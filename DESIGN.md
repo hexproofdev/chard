@@ -78,6 +78,9 @@ then each word of the command that sets one of them otherwise, must show the obs
 level the measured build reads. A word that earns a lower level than a macro the wrapper
 defines beside it leaves the check `probe-invalid`, and so does a command with no such word,
 as for a check whose control is made of linker words, which the compile command does not carry.
+The measured build's own compile command must set each such option with the same word, or the
+driver behind gives no reading: a specs file can add a word only where the arm's flag is on
+the line, and a different word where it is not.
 
 `-fhardened` counts as that word only by builds. Wolfi's specs file passes it, and on x86_64
 gcc 14.4, 15.2, 15.3 and 16.2 then turn the stack-clash guard on against the arm's

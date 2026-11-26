@@ -2268,11 +2268,25 @@ pub fn run_check(
     } else {
         variant_flags(ctx.profile, probe.lang, &[])
     };
+    // The arms the driver behind builds stand for the named driver only through the words of
+    // the control's command, and the verdict is read from the measured build. A specs file can
+    // add `-fstack-clash-protection` only where `-fno-stack-clash-protection` is on the line,
+    // and elsewhere a word that shows the observable another way. So the measured build's
+    // compile command must set each such option with the same word
+    // (`crate::forced::sets_each`), or this route is not taken. `-fhardened` is held to the
+    // measured build by its own builds (`hardened_is_the_cause`), and a restated arm is the
+    // named driver's own.
     let unwrapped = if set_otherwise.is_empty()
         || set_otherwise
             .iter()
             .any(|by| crate::overridden::named_level(by).is_some())
-    {
+        || (found.is_some()
+            && !crate::forced::sets_each(
+                driver.driver_for(probe.lang)?,
+                &subject_flags,
+                &set_otherwise,
+                language,
+            )) {
         None
     } else {
         unwrapped_triple(

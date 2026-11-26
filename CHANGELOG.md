@@ -76,8 +76,10 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    neither such a word nor `-fhardened`, or the driver behind does not show the word to give
    the measured build's reading: a wrapper that passes `-fstack-check` beside `-fhardened`,
    and a check whose control is made of linker words. It reads `probe-invalid` too where gcc's
-   listing names no other driver, or the driver it names shows the observable too, and 18 does
-   not apply.
+   listing names no other driver, the driver it names shows the observable too, or the
+   measured build's compile command does not set the option with that word, as behind a specs
+   file that adds the word only where the control's flag is on the line, and 18 does not
+   apply.
 9. Where `profile.rejected_flags` is present, read `profile_flags_removed` on an observation
    before taking its verdict as the profile's: it names each flag removed from a list the
    check's builds carry that the OpenSSF guide lists the check under. Under a compiler that

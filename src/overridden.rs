@@ -144,6 +144,21 @@ pub(crate) fn named_level(by: &str) -> Option<u8> {
     (0..=3).find(|level| by == format!("-stack-protector {level}"))
 }
 
+/// Whether `command`, a compile command as `compile_command` joins it, sets the option of
+/// `by`, a finding's word, with `by`: the command's last word of that option is `by`. `false`
+/// for a word of no option this module reads, `-fhardened` and clang's `-stack-protector N`
+/// among them.
+#[must_use]
+pub fn sets(command: &[String], by: &str) -> bool {
+    option_of(by).is_some_and(|option| {
+        command
+            .iter()
+            .rev()
+            .find(|word| option_of(word).as_ref() == Some(&option))
+            .is_some_and(|last| last == by)
+    })
+}
+
 /// The words of the listing's compile command, with a `-D` or `-U` joined to the operand
 /// the command carries as its next word, and whether the command is clang's `-cc1`.
 ///
@@ -872,6 +887,42 @@ mod tests {
             (&["cc1", "-fhardened-usercopy", "-Wno-hardened"], false),
         ] {
             assert_eq!(holds_hardened(&owned(command)), holds, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_sets_an_option_with_a_word_where_the_word_is_its_last_of_the_option() {
+        let command = owned(&[
+            "cc1",
+            "-D_FORTIFY_SOURCE=2",
+            "-O2",
+            "-fstack-protector-all",
+            "-fstack-check=specific",
+            "-fstack-protector-strong",
+            "-D_FORTIFY_SOURCE=3",
+            "-fhardened",
+            "-stack-protector",
+            "2",
+        ]);
+        for (by, set) in [
+            ("-fstack-protector-strong", true),
+            ("-D_FORTIFY_SOURCE=3", true),
+            ("-fstack-check=specific", true),
+            // An earlier word of the option, and another value of it.
+            ("-fstack-protector-all", false),
+            ("-D_FORTIFY_SOURCE=2", false),
+            ("-fstack-check=generic", false),
+            // The negation of the command's word: one option, another word.
+            ("-fno-stack-protector", false),
+            // An option the command does not name.
+            ("-fstack-clash-protection", false),
+            ("-fno-stack-clash-protection", false),
+            // Words of no option read here.
+            ("-fhardened", false),
+            ("-stack-protector 2", false),
+            ("-O2", false),
+        ] {
+            assert_eq!(sets(&command, by), set, "{by}");
         }
     }
 

@@ -13797,6 +13797,74 @@ fn a_forced_reading_is_the_one_the_wrappers_word_earns() {
     );
 }
 
+/// A forced reading needs its word in the measured build's command too. The wrapper appends
+/// `-fstack-clash-protection` only where the control's `-fno-stack-clash-protection` is on the
+/// line, as a specs file's `%{fno-stack-clash-protection:...}` does, and `-fstack-check`
+/// everywhere else. Its negative control shows the guard under a word of its compile command,
+/// and the compiler behind it builds controls that tell apart. The measured build never held
+/// the flag: its probes are `-fstack-check`'s, so the cell is withheld under the control the
+/// wrapper built, as where no driver stands behind. The control row is the same wrapper
+/// appending the flag on every line, which reads `on`.
+#[test]
+fn a_forced_reading_needs_its_word_in_the_measured_builds_command() {
+    if !can_run("that a forced reading is held to the measured build's own command") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "forced-measured");
+    let run = |name: &str, script: &str| {
+        let driver = fake_driver_named(work.dir(), name, &real_cc(), script);
+        let dir = work.dir().join(format!("{name}-run"));
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let report = measure(
+            &driver,
+            &dir,
+            &["--profile", "bare", "--probe", "stack-clash"],
+        );
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        report
+    };
+    let everywhere = run(
+        "clash-everywhere",
+        r#"exec "$REAL" "$@" -fstack-clash-protection"#,
+    );
+    if gcc_major(&everywhere).is_none() || !targets_x86_64(&everywhere) {
+        common::capability_gap(
+            "a forced reading held to the measured build's command",
+            "the host's cc is not gcc on x86_64, whose listing names the driver behind",
+        );
+        return;
+    }
+    let cell = observation(&everywhere, "stack-clash-guard-page");
+    assert_eq!(cell["verdict"], "on", "the control row: {cell}");
+    let word = serde_json::json!({
+        "flag": "-fno-stack-clash-protection",
+        "by": "-fstack-clash-protection"
+    });
+    assert_eq!(
+        cell["controls"]["forced_negative"]["overridden"], word,
+        "{cell}"
+    );
+
+    let keyed = run(
+        "clash-under-the-control-only",
+        r#"case " $* " in
+  *" -fno-stack-clash-protection "*) exec "$REAL" "$@" -fstack-clash-protection ;;
+esac
+exec "$REAL" "$@" -fstack-check"#,
+    );
+    let cell = observation(&keyed, "stack-clash-guard-page");
+    assert_eq!(cell["verdict"], "probe-invalid", "{cell}");
+    let controls = &cell["controls"];
+    assert_eq!(
+        controls["withheld_because"], "negative-overridden",
+        "{cell}"
+    );
+    assert!(controls["forced_negative"].is_null(), "{cell}");
+    assert_eq!(controls["negative"]["overridden"], word, "{cell}");
+    assert_eq!(controls["negative"]["outcome"], "present", "{cell}");
+}
+
 /// The `*self_spec` of the specs file Wolfi's `gcc` hands gcc 16 on x86_64, as
 /// `openssf-compiler-options` 20250904-r12 ships it in `openssf.spec`. Every word of it comes
 /// after the command line's.
