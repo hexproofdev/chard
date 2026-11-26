@@ -93,10 +93,11 @@ The command line does not say either. `-D_FORTIFY_SOURCE=3` falls back to level 
 glibc or compiler, silently before glibc 2.33, and without optimization gives no checks at
 all.[^fortify] A linked x86 program keeps its CET marking only where every input object carries it,
 so one unmarked startup object drops it, and by default the linker says nothing.[^cet] GCC 14's
-`-fhardened` skips any option already on the command line, so a weaker one stays in
-effect.[^hardened] A clean build does not say either: enabling `pac-ret` by default misbuilt
-libunwind, whose build completed and whose tests crashed, and the reporter could find no string in
-the build logs that told a misbuilt libunwind from a correct one.[^pacret]
+`-fhardened` skips an option already on the command line, the stack-clash guard excepted, so a
+weaker one stays in effect.[^hardened] A clean build does not say either: enabling `pac-ret` by
+default misbuilt libunwind, whose build completed and whose tests crashed, and the reporter
+could find no string in the build logs that told a misbuilt libunwind from a correct
+one.[^pacret]
 
 So chard reads what was built. Every check is built three ways: the flag forced on, forced off,
 and as configured. A verdict is trusted only when the forced builds differ as expected, judged on
@@ -130,5 +131,8 @@ measures what a toolchain applies.
 [^hardened]: GCC manual, [Instrumentation Options](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html):
     "-fhardened only enables a particular option if it wasn't already specified anywhere on the
     command line". `-Whardened` reports it, except under `-w`; clang has no umbrella option.
+    The stack-clash guard is not skipped: on x86_64, gcc 14.4, 15.2, 15.3 and 16.2 turn it on
+    against `-fno-stack-clash-protection`, with no warning
+    ([PR 127949](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=127949)).
 [^pacret]: [LP#2041694](https://bugs.launchpad.net/bugs/2041694), fixed by libunwind
     [PR #793](https://github.com/libunwind/libunwind/pull/793); [LP#2040518](https://bugs.launchpad.net/bugs/2040518), the logs.

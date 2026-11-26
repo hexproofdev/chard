@@ -4,8 +4,9 @@
 //! compiler itself, or a wrapper that runs another driver, which one, and the words of the
 //! compile command it lists that the driver behind it does not list. gcc's listing names the
 //! driver that printed it ([`crate::forced::named_in`]); clang's names the program that runs
-//! its `-cc1` compile, which is compared with the file the driver run resolves to. Evidence:
-//! no verdict is decided by it.
+//! its `-cc1` compile, which is compared with the file the driver run resolves to. The record
+//! is evidence and decides no verdict. `added` is also how a forced reading takes the words
+//! a wrapper adds ([`crate::forced::replica`]), so this file is decoder source.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -93,7 +94,7 @@ fn cc1_program(listing: &str, ran: &Path) -> Named {
 /// The words of `named` past its program that `beneath` does not hold as often, in
 /// `named`'s order: the words a wrapper's compile command adds to the one the driver behind
 /// it lists. Each word of `beneath` answers for one word of `named`.
-fn added(named: &[String], beneath: &[String]) -> Vec<String> {
+pub(crate) fn added(named: &[String], beneath: &[String]) -> Vec<String> {
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
     for word in beneath.iter().skip(1) {
         let count = left.entry(word.as_str()).or_default();

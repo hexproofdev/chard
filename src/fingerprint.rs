@@ -24,6 +24,7 @@ pub const DECODER_SOURCES: &[&str] = &[
     "src/env.rs",
     "src/forced.rs",
     "src/guide.rs",
+    "src/invocation.rs",
     "src/link_inputs.rs",
     "src/listings.rs",
     "src/main.rs",
@@ -76,10 +77,6 @@ pub const NOT_DECODER_SOURCES: &[(&str, &str)] = &[
     (
         "src/fixture.rs",
         "replays recorded fixture evidence through the detectors for the test suite",
-    ),
-    (
-        "src/invocation.rs",
-        "reads whether the driver is a wrapper, evidence beside the toolchain no check reads",
     ),
     (
         "src/lib.rs",

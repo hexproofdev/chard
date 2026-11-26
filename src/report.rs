@@ -330,7 +330,8 @@ pub struct ControlArm {
     /// the triple withheld on this arm and the driver was asked ([`crate::overridden`]):
     /// `overridden` on the arm a withheld triple names as `negative-overridden` or
     /// `positive-overridden`, or `overridden_unread` saying why the command could not be
-    /// read. Neither key on any other arm.
+    /// read; and `overridden` on `forced_negative`, the word a forced reading rests on.
+    /// Neither key on any other arm.
     #[serde(flatten)]
     pub overridden: Option<crate::overridden::Listed>,
 }
@@ -6102,8 +6103,9 @@ fn overridden_arm(c: &Controls) -> Option<Arm> {
 
 /// Every `overridden` or `overridden_unread` of a triple that no reading of it could have
 /// published, as the arm's field name and why: one on an arm [`owed_listing`] does not name
-/// (the regime arm included, which is never asked), and a finding that does not stand beside
-/// its arm's flags ([`crate::overridden::stands`]).
+/// (the regime arm included, which is never asked), a finding that does not stand beside
+/// its arm's flags ([`crate::overridden::stands`]), and a record by `-fhardened`, which is
+/// no reading of a command and is published on `forced_negative` alone.
 fn stray_overridden(c: &Controls) -> Vec<(&'static str, &'static str)> {
     let owed = owed_listing(c.positive.outcome, c.negative.outcome);
     let mut out = Vec::new();
@@ -6120,6 +6122,14 @@ fn stray_overridden(c: &Controls) -> Vec<(&'static str, &'static str)> {
             && !crate::overridden::stands(found, &arm.flags)
         {
             out.push((name, "the record's flag is not one of the arm's"));
+        } else if record
+            .found()
+            .is_some_and(|found| found.by == crate::overridden::HARDENED)
+        {
+            out.push((
+                name,
+                "-fhardened is named only on a forced reading's arm, where builds showed it to be the cause",
+            ));
         }
     }
     out
@@ -13088,8 +13098,8 @@ fn overridden_agrees(o: &Observation, c: &Controls) -> Vec<Contradiction> {
 /// flags by another driver, or by the arm's driver under the flags that restate the arm's,
 /// as its own `overridden` finding licenses ([`crate::forced::restated`]). It carries an
 /// `overridden` finding, the word of the driver's compile command that set its flag
-/// otherwise, and the finding stands beside its own flags: no forced reading is made without
-/// one.
+/// otherwise, or `-fhardened` beside the arm's flag ([`crate::overridden::by_hardened`]),
+/// and the finding stands beside its own flags: no forced reading is made without one.
 fn forced_agrees(o: &Observation, c: &Controls) -> Option<Contradiction> {
     fn program(arm: &ControlArm) -> Option<&String> {
         arm.build.as_ref().and_then(|b| b.argv.first())
@@ -29943,6 +29953,73 @@ mod tests {
                 "{name}: {found:?}"
             );
         }
+    }
+
+    /// A finding by `-fhardened` is published on a forced arm alone. There it stands beside
+    /// the arm's own setting, as a word of the option does. On a plain arm of a withheld
+    /// triple it contradicts the report, where a word of the option is the triple's cause.
+    #[test]
+    fn a_finding_by_hardened_is_held_to_the_forced_arm() {
+        use Discrimination::{Discriminating, Withheld};
+        use Outcome::{Absent, Present};
+
+        let flags = vec!["-O2".to_owned(), "-fno-stack-clash-protection".to_owned()];
+        let finding = |flag: &str, by: &str| {
+            Some(crate::overridden::Listed::Overridden(
+                crate::overridden::Overridden {
+                    flag: flag.to_owned(),
+                    by: by.to_owned(),
+                },
+            ))
+        };
+        let forced = |flag: &str| {
+            let mut o = with_triple(
+                Verdict::On,
+                Some(Present),
+                Some(Absent),
+                None,
+                Discriminating,
+            );
+            let controls = o.controls.as_mut().expect("the triple");
+            controls.negative.flags.clone_from(&flags);
+            let mut arm = published_arm(Some(Present));
+            arm.flags.clone_from(&flags);
+            arm.overridden = finding(flag, crate::overridden::HARDENED);
+            controls.forced_negative = Some(Box::new(arm));
+            o
+        };
+        let found = controls_agree(&[forced("-fno-stack-clash-protection")], true);
+        assert!(found.is_empty(), "{found:?}");
+        let found = controls_agree(&[forced("-fno-stack-protector")], true);
+        assert!(
+            found
+                .iter()
+                .any(|c| c.property.ends_with("controls.forced_negative")),
+            "a flag the arm never carried: {found:?}"
+        );
+
+        let plain = |by: &str| {
+            let mut o = with_triple(
+                Verdict::ProbeInvalid,
+                Some(Present),
+                Some(Present),
+                None,
+                Withheld(WithheldBecause::NegativeOverridden),
+            );
+            let controls = o.controls.as_mut().expect("the triple");
+            controls.negative.flags.clone_from(&flags);
+            controls.negative.overridden = finding("-fno-stack-clash-protection", by);
+            o
+        };
+        let found = controls_agree(&[plain("-fstack-clash-protection")], true);
+        assert!(found.is_empty(), "the control row: {found:?}");
+        let found = controls_agree(&[plain(crate::overridden::HARDENED)], true);
+        assert!(
+            found.len() == 1
+                && found[0].rule == RULE_VERDICT_CONTROLS
+                && found[0].detail.contains("-fhardened is named only"),
+            "{found:?}"
+        );
     }
 
     /// A build record of a compile that ran `argv` and exited 0.

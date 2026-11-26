@@ -62,13 +62,13 @@ notes, also silences the positive arm. The check then reads `probe-invalid` rath
 **A wrapper can force a flag.** Wolfi's `gcc` is a script that hands the compiler a specs file,
 and the file sets `-fno-strict-overflow` after the command line, so the negative arm shows the
 observable against its own flag. Where the negative arm, the positive arm and the measured
-build all show it, and the driver's compile command sets the arm's flag otherwise
-(`controls.forced_negative.overridden`), chard reads the driver's `-###` listing for the driver
-behind the one it ran: gcc prints the path it was run as (`COLLECT_GCC`). Where that is another
-file that prints the same `--version` line, chard builds the arms again with it. Where those
-arms discriminate, the detector works and the toolchain forces the flag on. The check then
-takes the measured build's verdict, `controls` holds the arms the driver behind built, and
-`controls.forced_negative` holds the negative arm as the named driver built it.
+build all show it, and the driver's compile command sets the arm's flag otherwise or holds
+`-fhardened` (`controls.forced_negative.overridden`), chard reads the driver's `-###` listing
+for the driver behind the one it ran: gcc prints the path it was run as (`COLLECT_GCC`). Where
+that is another file that prints the same `--version` line, chard builds the arms again with
+it. Where those arms discriminate, the detector works and the toolchain forces the flag on. The
+check then takes the measured build's verdict, `controls` holds the arms the driver behind
+built, and `controls.forced_negative` holds the negative arm as the named driver built it.
 
 The compile command's word is what earns the reading. The arms the driver behind builds carry
 none of the wrapper's words, so they cannot tell a forced flag from an observable the wrapper
@@ -76,10 +76,33 @@ produces another way: a linker word that marks the output, a macro, another opti
 same effect. So the word is held to be the cause: the driver behind, handed the arm's flags and
 then each word of the command that sets one of them otherwise, must show the observable at the
 level the measured build reads. A word that earns a lower level than a macro the wrapper
-defines beside it leaves the check `probe-invalid`, and so does a command with no such word.
-`-fhardened` in a specs file turns the stack-clash guard on and no `-fstack-clash-protection`
-stands in the command, so `stack-clash-guard-page` is `probe-invalid` there; so is a check
-whose control is made of linker words, which the compile command does not carry.
+defines beside it leaves the check `probe-invalid`, and so does a command with no such word,
+as for a check whose control is made of linker words, which the compile command does not carry.
+
+`-fhardened` counts as that word only by builds. Wolfi's specs file passes it, and on x86_64
+gcc 14.4, 15.2, 15.3 and 16.2 then turn the stack-clash guard on against the arm's
+`-fno-stack-clash-protection`, with no `-fstack-clash-protection` in the command. No reading of
+a command says what the switch set: it stands for several options, and what it turns on depends
+on the other words. Beside `-fstack-check` gcc leaves the guard off, and that option's own
+stack probes show the observable.
+
+So where the command holds `-fhardened` and no other setting of the arm's options, the driver
+behind is asked three things:
+
+- Handed the arm's flags and the switch alone, it shows the observable, as for any word.
+- Handed the arm's flags and every word the wrapper's command adds, it shows the observable,
+  and handed those words less `-fhardened` it does not.
+- The same two builds hold for the words the wrapper adds to the measured build, where they
+  are not the words it adds to the arm: a specs file can add other words where the arm's flag
+  is absent.
+
+The words count as the wrapper's only where the driver behind, handed them, lists the wrapper's
+compile command: the same program, each word as often, the words of one option in the same
+order. The check then reads the measured build's verdict, `on` for `stack-clash-guard-page`
+behind a specs file that passes `-fhardened` as Wolfi's does, and
+`controls.forced_negative.overridden.by` is `-fhardened`. It says nothing of the link words the
+switch also stands for. Where one of these builds does not hold, the check is `probe-invalid`
+as above.
 
 Where the listing's `COLLECT_GCC` names no other driver, as clang's listing has none, or the
 driver behind does not give the reading, and the driver's compile command shows the cause

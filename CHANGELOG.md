@@ -66,14 +66,18 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
    measured build's reading, `on` for a protection it forces, where 0.2.0 read `probe-invalid`
    under `negative-also-shows` or `negative-overridden`. Read `controls.forced_negative`,
    present on those cells, for the negative control as the wrapper built it; its `overridden`
-   names the word of the wrapper's compile command that set the control's flag. Beside it
+   names the word of the wrapper's compile command that set the control's flag, or
+   `-fhardened` where the command holds that switch and no such word. Beside it
    `controls.positive`, `negative` and `regime_negative` are built by the driver behind the
-   wrapper, which each one's `build.argv` names. A cell reads `probe-invalid` as before where
-   the compile command names no such word, or the driver behind does not show the word to
-   give the measured build's reading: `stack-clash-guard-page` where a specs file's
-   `-fhardened` turns the guard on, and a check whose control is made of linker words. It
-   reads `probe-invalid` too where gcc's listing names no other driver, or the driver it names
-   shows the observable too, and 18 does not apply.
+   wrapper, which each one's `build.argv` names. `stack-clash-guard-page` reads `on` behind a
+   specs file whose `-fhardened` turns the guard on (`overridden.by` is `-fhardened`), where
+   the driver behind, handed the words the wrapper adds, shows the guard with the switch and
+   not without it. A cell reads `probe-invalid` as before where the compile command names
+   neither such a word nor `-fhardened`, or the driver behind does not show the word to give
+   the measured build's reading: a wrapper that passes `-fstack-check` beside `-fhardened`,
+   and a check whose control is made of linker words. It reads `probe-invalid` too where gcc's
+   listing names no other driver, or the driver it names shows the observable too, and 18 does
+   not apply.
 9. Where `profile.rejected_flags` is present, read `profile_flags_removed` on an observation
    before taking its verdict as the profile's: it names each flag removed from a list the
    check's builds carry that the OpenSSF guide lists the check under. Under a compiler that

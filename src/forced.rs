@@ -3,8 +3,10 @@
 //! What tells a protection the toolchain forces from a probe that does not work. Where a
 //! control's own flag does not turn the observable off under the named driver, the same
 //! control built by the driver behind it ([`behind`]) shows whether the detector sees the
-//! flag at all. Where no driver behind does, a negative control whose flag the driver's
-//! compile command set otherwise is stated another way the command cannot set again
+//! flag at all. Where the word that may have set the flag is `-fhardened`, which sets nothing
+//! by itself, the driver behind is asked with the wrapper's own words, with the switch and
+//! without ([`replica`]). Where no driver behind does, a negative control whose flag the
+//! driver's compile command set otherwise is stated another way the command cannot set again
 //! ([`restated`]).
 
 use std::path::{Path, PathBuf};
@@ -106,6 +108,164 @@ pub fn behind(driver: &Path, flags: &[String], language: &str) -> Option<PathBuf
     let listing = crate::link_inputs::listing(driver, &args, &under, Path::new("")).ok()?;
     let behind = named(&listing, driver)?;
     same_compiler(driver, &behind).then_some(behind)
+}
+
+/// The compile command `driver` lists for an empty input of `language` under `flags`,
+/// compiled to assembly into `/dev/null` so the command names no temporary file: its words
+/// as [`crate::overridden::compile_command`] joins them. `None` where the driver gives no
+/// listing, the listing is not one compile command, or the command is clang's.
+fn listed_command(driver: &Path, flags: &[String], language: &str) -> Option<Vec<String>> {
+    let mut args = flags.to_vec();
+    args.extend(
+        ["-###", "-x", language, "/dev/null", "-S", "-o", "/dev/null"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    let under = crate::link_inputs::under(flags);
+    let Ok(listing) = crate::link_inputs::listing(driver, &args, &under, Path::new("")) else {
+        return None;
+    };
+    match crate::overridden::compile_command(&listing) {
+        Ok((command, false)) => Some(command),
+        _ => None,
+    }
+}
+
+/// Whether gcc's `driver` lists, for a build under `flags`, a compile command that holds
+/// `-fhardened` ([`crate::overridden::holds_hardened`]).
+#[must_use]
+pub fn lists_hardened(driver: &Path, flags: &[String], language: &str) -> bool {
+    listed_command(driver, flags, language)
+        .is_some_and(|command| crate::overridden::holds_hardened(&command))
+}
+
+/// Whether `restated`, the compile command the driver behind a wrapper lists when handed
+/// the wrapper's words, is the wrapper's own command `named`: the same program, each word as
+/// often, and the words of each option in the same order ([`settings`]), the `-fhardened`
+/// switch settled alike. The place of a word among those of other options is not held: gcc
+/// puts a word it is handed ahead of its own defaults and one a specs file appends after
+/// them, and orders the words a `cc1` spec appends by their kind.
+fn restates(named: &[String], restated: &[String]) -> bool {
+    named.first() == restated.first()
+        && sorted(named.get(1..).unwrap_or_default())
+            == sorted(restated.get(1..).unwrap_or_default())
+        && settings(named) == settings(restated)
+        && crate::overridden::holds_hardened(named) == crate::overridden::holds_hardened(restated)
+}
+
+/// The words of `command` that set an option [`crate::overridden::option_of`] reads, each
+/// with its option, grouped by option and in the command's order within one: what the last
+/// word of an option is, and so what the option is set to, for every option at once.
+fn settings(command: &[String]) -> Vec<(String, &String)> {
+    let mut settings: Vec<(String, &String)> = command
+        .iter()
+        .filter_map(|word| crate::overridden::option_of(word).map(|option| (option, word)))
+        .collect();
+    settings.sort_by(|a, b| a.0.cmp(&b.0));
+    settings
+}
+
+/// `words` in sorted order, to compare two lists as each word and how often.
+fn sorted(words: &[String]) -> Vec<&String> {
+    let mut words: Vec<&String> = words.iter().collect();
+    words.sort_unstable();
+    words
+}
+
+/// The words `driver`'s compile command under `flags` adds to the one `behind` lists under
+/// the same flags, where `behind`, handed the flags and then those words, lists `driver`'s
+/// command ([`restates`]). `None` where it does not, or a listing cannot be read.
+fn added_under(
+    driver: &Path,
+    behind: &Path,
+    flags: &[String],
+    language: &str,
+) -> Option<Vec<String>> {
+    let named = listed_command(driver, flags, language)?;
+    let beneath = listed_command(behind, flags, language)?;
+    let added = crate::invocation::added(&named, &beneath);
+    let mut handed = flags.to_vec();
+    handed.extend(added.iter().cloned());
+    let restated = listed_command(behind, &handed, language)?;
+    restates(&named, &restated).then_some(added)
+}
+
+/// A flag list for the driver behind a wrapper, with `-fhardened` and without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    /// An arm's flags and then the words a wrapper's compile command adds.
+    pub with: Vec<String>,
+    /// [`Self::with`] less each `-fhardened` among the added words.
+    pub without: Vec<String>,
+}
+
+impl Pair {
+    fn of(flags: &[String], added: &[String]) -> Self {
+        let mut with = flags.to_vec();
+        with.extend(added.iter().cloned());
+        let mut without = flags.to_vec();
+        without.extend(
+            added
+                .iter()
+                .filter(|word| *word != crate::overridden::HARDENED)
+                .cloned(),
+        );
+        Self { with, without }
+    }
+}
+
+/// The builds that ask the driver behind a wrapper whether `-fhardened` is what turned an
+/// observable on ([`replica`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replica {
+    /// The control's flags and the words the wrapper adds to the control's command.
+    pub control: Pair,
+    /// The control's flags and the words the wrapper adds to the measured build's command,
+    /// where those are other words.
+    pub measured: Option<Pair>,
+}
+
+/// What `-fhardened` turns on depends on the command's other words: beside `-fstack-check`
+/// it leaves the stack-clash guard off, and that option probes the stack itself. So the
+/// driver behind a wrapper, handed the switch alone, does not show what the switch did in
+/// the wrapper's build. It is handed the wrapper's own words: those `driver`'s compile
+/// command under `flags`, a control arm's, adds to the one `behind` lists
+/// (`added_under`), with the switch and without it ([`Pair`]). The switch is the cause
+/// among the wrapper's words where the build under `with` shows the observable and the build
+/// under `without` does not.
+///
+/// A specs file can add other words where the control's flag is absent
+/// (`%{!fno-stack-clash-protection:...}`), as the measured build's is. So the words `driver`
+/// adds under `measured_flags`, the measured build's, are taken the same way, and where they
+/// are other words they make a second pair, handed after the control's `flags`, as the first
+/// is, and not after the measured build's own: a profile that sets the option itself would
+/// show the observable there without the switch.
+///
+/// `None` where either command cannot be restated for the driver behind.
+#[must_use]
+pub fn replica(
+    driver: &Path,
+    behind: &Path,
+    flags: &[String],
+    measured_flags: &[String],
+    language: &str,
+) -> Option<Replica> {
+    let added = added_under(driver, behind, flags, language)?;
+    let added_measured = added_under(driver, behind, measured_flags, language)?;
+    Some(Replica::of(flags, &added, &added_measured))
+}
+
+impl Replica {
+    /// The pairs over a control's `flags`: of `added`, the words a wrapper adds to the
+    /// control's command, and of `added_measured`, those it adds to the measured build's,
+    /// where they are not the same words, each as often.
+    fn of(flags: &[String], added: &[String], added_measured: &[String]) -> Self {
+        Self {
+            control: Pair::of(flags, added),
+            measured: (sorted(added_measured) != sorted(added))
+                .then(|| Pair::of(flags, added_measured)),
+        }
+    }
 }
 
 /// A negative control stated another way ([`restated`]).
@@ -291,6 +451,122 @@ mod tests {
 
     fn flags(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// Two of gcc 16.2.1's compile commands for `-O2 -fno-stack-clash-protection`, cut to the
+    /// words that tell: a wrapper's, whose specs file appends a machine word, two words of
+    /// one option and `-fhardened` beside a warning word, and the driver behind's when handed
+    /// those words. gcc puts the handed machine word ahead of its default and the appended
+    /// one after it, and a `cc1` spec's warning word ahead of its `-f` words.
+    const NAMED: &str = "/usr/libexec/cc1 -quiet /dev/null -mtune=generic \
+        -mno-omit-leaf-frame-pointer -O2 -fno-stack-clash-protection -fstack-check=no \
+        -fstack-check=specific -fhardened -Wno-hardened -o /dev/null";
+    const RESTATED: &str = "/usr/libexec/cc1 -quiet /dev/null -mno-omit-leaf-frame-pointer \
+        -mtune=generic -O2 -Wno-hardened -fno-stack-clash-protection -fstack-check=no \
+        -fstack-check=specific -fhardened -o /dev/null";
+
+    #[test]
+    fn a_command_is_restated_by_the_same_program_and_words_each_option_settled_alike() {
+        let words = |line: &str| flags(&line.split_whitespace().collect::<Vec<_>>());
+        let (named, restated) = (words(NAMED), words(RESTATED));
+        assert!(restates(&named, &restated));
+        assert!(restates(&named, &named));
+        let negated = |line: &str, pair: &str| line.replace("-fhardened", pair);
+        assert!(restates(
+            &words(&negated(NAMED, "-fno-hardened -fhardened")),
+            &words(&negated(RESTATED, "-fno-hardened -fhardened"))
+        ));
+        let cases = [
+            (
+                "another program",
+                RESTATED.replace("/usr/libexec/cc1", "/opt/other/cc1"),
+            ),
+            (
+                "a word the wrapper's command does not hold",
+                RESTATED.replace("-fhardened", "-fhardened -fwrapv"),
+            ),
+            (
+                "an added word left out",
+                RESTATED.replace("-mno-omit-leaf-frame-pointer ", ""),
+            ),
+            (
+                "the driver's own word left out",
+                RESTATED.replace("-mtune=generic ", ""),
+            ),
+            (
+                "two words of one option in the other order",
+                RESTATED.replace(
+                    "-fstack-check=no -fstack-check=specific",
+                    "-fstack-check=specific -fstack-check=no",
+                ),
+            ),
+        ];
+        for (name, other) in cases {
+            assert!(!restates(&named, &words(&other)), "{name}");
+        }
+        // The switch and its negation, each word as often, settled the other way.
+        assert!(!restates(
+            &words(&negated(NAMED, "-fno-hardened -fhardened")),
+            &words(&negated(RESTATED, "-fhardened -fno-hardened"))
+        ));
+    }
+
+    #[test]
+    fn a_pair_is_the_flags_and_the_added_words_with_the_switch_and_without() {
+        let arm = flags(&["-O2", "-fno-stack-clash-protection"]);
+        let added = flags(&["-Wno-hardened", "-fhardened", "-fstack-check=specific"]);
+        let pair = Pair::of(&arm, &added);
+        assert_eq!(
+            pair.with,
+            flags(&[
+                "-O2",
+                "-fno-stack-clash-protection",
+                "-Wno-hardened",
+                "-fhardened",
+                "-fstack-check=specific"
+            ])
+        );
+        assert_eq!(
+            pair.without,
+            flags(&[
+                "-O2",
+                "-fno-stack-clash-protection",
+                "-Wno-hardened",
+                "-fstack-check=specific"
+            ])
+        );
+        // Words that hold no switch make one list twice: no build under it shows the
+        // observable with the switch and not without.
+        let none = Pair::of(&arm, &flags(&["-fstack-check=specific"]));
+        assert_eq!(none.with, none.without);
+        // The switch is taken from the added words only.
+        let handed = Pair::of(&flags(&["-fhardened"]), &flags(&["-fhardened"]));
+        assert_eq!(handed.without, flags(&["-fhardened"]));
+    }
+
+    #[test]
+    fn the_measured_builds_words_make_a_pair_only_where_they_are_other_words() {
+        let arm = flags(&["-O2", "-fno-stack-clash-protection"]);
+        let added = flags(&["-Wno-hardened", "-fhardened"]);
+        let reordered = flags(&["-fhardened", "-Wno-hardened"]);
+        assert_eq!(Replica::of(&arm, &added, &added).measured, None);
+        assert_eq!(Replica::of(&arm, &added, &reordered).measured, None);
+        // As many words and not the same ones, one word more, and one word twice.
+        for other in [
+            &["-fstack-check=specific", "-fhardened"][..],
+            &["-Wno-hardened", "-fhardened", "-O2"],
+            &["-Wno-hardened", "-fhardened", "-fhardened"],
+            &[],
+        ] {
+            let replica = Replica::of(&arm, &added, &flags(other));
+            // The second pair is handed after the control's flags, as the first is.
+            assert_eq!(
+                replica.measured,
+                Some(Pair::of(&arm, &flags(other))),
+                "{other:?}"
+            );
+            assert_eq!(replica.control, Pair::of(&arm, &added), "{other:?}");
+        }
     }
 
     fn finding(flag: &str, by: &str) -> Overridden {

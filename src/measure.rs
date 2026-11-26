@@ -1826,6 +1826,59 @@ fn unmeasured(probe: &Probe, stage: &str, err: &anyhow::Error) -> ProbeOutcome {
     }
 }
 
+/// `variant`'s reading of `check`, where the build is one the check's channel can read and
+/// the reading's outcome is `shows`.
+fn arm_showing(check: &Check, variant: &Variant, shows: probe::Outcome) -> Option<probe::Decoding> {
+    variant
+        .sufficient_for(check.channel())
+        .ok()
+        .map(|()| reading(check, variant))
+        .filter(|r| r.detection.outcome == shows)
+}
+
+/// Whether `-fhardened` is what shows `check`'s observable among the words a wrapper's
+/// compile command adds: `behind`, the driver behind the wrapper, shows it under each pair's
+/// `with` at the level `measured` shows it, and does not show it under the pair's `without`
+/// ([`crate::forced::replica`]): the pair of the control's command, and the pair of the
+/// measured build's where the wrapper adds other words there. A build that cannot be read
+/// either way says no.
+///
+/// # Errors
+///
+/// Errors as [`Driver::gather`] does.
+fn hardened_is_the_cause(
+    behind: &Driver<'_>,
+    probe: &Probe,
+    check: &Check,
+    replica: &crate::forced::Replica,
+    measured: &Detection,
+) -> Result<bool> {
+    let pairs = [
+        (Some(&replica.control), "neg-unwrapped"),
+        (replica.measured.as_ref(), "neg-unwrapped-measured"),
+    ];
+    for (pair, name) in pairs {
+        let Some(pair) = pair else {
+            continue;
+        };
+        let with = behind.gather(probe, &pair.with, &format!("{}-{name}-with", check.id))?;
+        if arm_showing(check, &with, probe::Outcome::Present)
+            .is_none_or(|r| r.detection.level != measured.level)
+        {
+            return Ok(false);
+        }
+        let without = behind.gather(
+            probe,
+            &pair.without,
+            &format!("{}-{name}-without", check.id),
+        )?;
+        if arm_showing(check, &without, probe::Outcome::Absent).is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A check's control triple as the driver behind the named one built it
 /// ([`unwrapped_triple`]).
 struct Unwrapped {
@@ -1855,6 +1908,13 @@ struct Unwrapped {
 /// measured build reads (`-fcf-protection=branch` beside a `__CET__` defined as 3). That build
 /// is not published: it is the negative arm's command with `by` after its flags.
 ///
+/// Where `by` is `-fhardened` alone the cause is held to more, since what the switch turns
+/// on depends on the command's other words. The build above shows that the switch alone sets
+/// the option against the control's flags. That rules out an observable other words produce
+/// through something else the switch does (a header keyed on a macro the switch defines).
+/// Then the pairs of [`crate::forced::replica`] are built ([`hardened_is_the_cause`]), with
+/// `measured_flags` the measured build's. None of these builds is published.
+///
 /// # Errors
 ///
 /// Errors as [`Driver::gather`] does.
@@ -1864,21 +1924,20 @@ fn unwrapped_triple(
     check: &Check,
     (positive_flags, negative_flags, regime_flags): (&[String], &[String], Option<&[String]>),
     by: &[String],
-    measured: &Detection,
+    (measured, measured_flags): (&Detection, &[String]),
 ) -> Result<Option<Unwrapped>> {
     let language = match probe.lang {
         Lang::C => "c",
         Lang::Cxx => "c++",
     };
-    let Some(behind) =
-        crate::forced::behind(driver.driver_for(probe.lang)?, negative_flags, language)
-    else {
+    let named = driver.driver_for(probe.lang)?;
+    let Some(behind) = crate::forced::behind(named, negative_flags, language) else {
         return Ok(None);
     };
     let mut toolchain = driver.toolchain.clone();
     match probe.lang {
-        Lang::C => toolchain.driver_path = behind,
-        Lang::Cxx => toolchain.cxx_driver_path = Some(behind),
+        Lang::C => toolchain.driver_path.clone_from(&behind),
+        Lang::Cxx => toolchain.cxx_driver_path = Some(behind.clone()),
     }
     let unwrapped = Driver {
         toolchain: &toolchain,
@@ -1887,13 +1946,7 @@ fn unwrapped_triple(
         structured: driver.structured,
         witness: driver.witness,
     };
-    let read = |variant: &Variant, shows: probe::Outcome| {
-        variant
-            .sufficient_for(check.channel())
-            .ok()
-            .map(|()| reading(check, variant))
-            .filter(|r| r.detection.outcome == shows)
-    };
+    let read = |variant: &Variant, shows: probe::Outcome| arm_showing(check, variant, shows);
     let negative = unwrapped.gather(
         probe,
         negative_flags,
@@ -1911,6 +1964,16 @@ fn unwrapped_triple(
     )?;
     if read(&caused, probe::Outcome::Present).is_none_or(|r| r.detection.level != measured.level) {
         return Ok(None);
+    }
+    if by == [crate::overridden::HARDENED] {
+        let Some(replica) =
+            crate::forced::replica(named, &behind, negative_flags, measured_flags, language)
+        else {
+            return Ok(None);
+        };
+        if !hardened_is_the_cause(&unwrapped, probe, check, &replica, measured)? {
+            return Ok(None);
+        }
     }
     let positive = unwrapped.gather_with(
         probe,
@@ -2149,6 +2212,12 @@ pub fn run_check(
     // `-fstrict-flex-arrays=3`), so every such word of the command is taken, the published
     // finding's first. clang's `-stack-protector N` is no word a driver takes, and a gcc
     // listing holds none.
+    //
+    // Where the command names no such word and holds `-fhardened`, the switch is the one
+    // word taken, and the forced arm's record names it beside the arm's flag
+    // (`crate::overridden::by_hardened`). The record is published on no other arm, so a
+    // triple the switch does not earn withholds as it does where the command holds no
+    // `-fhardened`.
     let all_show = negative_variant.is_some()
         && bare_detection.outcome == probe::Outcome::Present
         && [&positive_reading, &negative_reading]
@@ -2158,11 +2227,20 @@ pub fn run_check(
         .as_ref()
         .and_then(crate::overridden::Listed::found)
         .filter(|found| crate::overridden::stands(found, &negative_flags));
+    let language = match probe.lang {
+        Lang::C => "c",
+        Lang::Cxx => "c++",
+    };
+    let hardened_record = if all_show
+        && negative_overridden.is_none()
+        && crate::forced::lists_hardened(driver.driver_for(probe.lang)?, &negative_flags, language)
+    {
+        crate::overridden::by_hardened(check.negative)
+            .filter(|record| crate::overridden::stands(record, &negative_flags))
+    } else {
+        None
+    };
     let set_otherwise: Vec<String> = if all_show && found.is_some() {
-        let language = match probe.lang {
-            Lang::C => "c",
-            Lang::Cxx => "c++",
-        };
         crate::overridden::query_every(
             driver.driver_for(probe.lang)?,
             &negative_flags,
@@ -2173,8 +2251,22 @@ pub fn run_check(
         .filter(|found| crate::overridden::stands(found, &negative_flags))
         .map(|found| found.by)
         .collect()
+    } else if let Some(record) = hardened_record.as_ref() {
+        vec![record.by.clone()]
     } else {
         Vec::new()
+    };
+    let forced_record = if found.is_some() {
+        negative_overridden.clone()
+    } else {
+        hardened_record.map(crate::overridden::Listed::Overridden)
+    };
+    // The flags of the build the verdict is read from, whose own added words the switch is
+    // held to as well.
+    let subject_flags = if check.measures_toolchain_default || ctx.profile_is_clean {
+        clean_flags(ctx.profile, probe.lang)
+    } else {
+        variant_flags(ctx.profile, probe.lang, &[])
     };
     let unwrapped = if set_otherwise.is_empty()
         || set_otherwise
@@ -2189,7 +2281,7 @@ pub fn run_check(
             check,
             (&positive_flags, &negative_flags, regime_flags.as_deref()),
             &set_otherwise,
-            &bare_detection,
+            (&bare_detection, &subject_flags),
         )?
     };
     // Where no driver behind tells, and the driver's compile command set the negative
@@ -2265,7 +2357,7 @@ pub fn run_check(
                 &negative_flags,
                 named,
                 named_reading,
-                negative_overridden,
+                forced_record,
             ));
             let (regime, regime_reading) = match behind.regime {
                 Some((arm, arm_reading)) => (Some(arm), Some(Some(arm_reading))),

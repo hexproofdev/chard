@@ -337,6 +337,7 @@ fn every_source_file_is_read_by_the_fingerprint_or_set_aside_with_a_reason() {
         "src/env.rs",
         "src/forced.rs",
         "src/guide.rs",
+        "src/invocation.rs",
         "src/link_inputs.rs",
         "src/listings.rs",
         "src/main.rs",

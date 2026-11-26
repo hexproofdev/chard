@@ -3,6 +3,15 @@
 //! Whether the compile command the driver lists under a control arm's flags sets the arm's
 //! option otherwise than the arm's flag does, which is the one thing a withheld triple can be
 //! told about why its control was no control.
+//!
+//! `-fhardened` is no setting of an option: it stands for a set of them, and what it turns on
+//! in one command depends on that command's other words. Measured on gcc 14.4, 15.2, 15.3,
+//! 16.2 and 16.2.1: it turns the stack-clash guard on against an explicit
+//! `-fno-stack-clash-protection`; beside `-fstack-check` it leaves the guard off, and that
+//! option's own probes show the same observable; an explicit `-fno-stack-protector` or
+//! `-fcf-protection=none` wins over it. So no reading of a command makes a finding of the
+//! switch. A forced reading names it ([`by_hardened`]) only where builds showed it to be the
+//! cause ([`crate::forced::replica`]).
 
 use std::path::Path;
 
@@ -16,7 +25,8 @@ pub struct Overridden {
     pub flag: String,
     /// The word of the compile command that sets the same option otherwise: a later word of
     /// the command, as written (a `-D` or `-U` joined to its operand), or clang's
-    /// `-stack-protector N`.
+    /// `-stack-protector N`. On a forced reading's arm alone it may be `-fhardened`, which is
+    /// a word of no one option ([`by_hardened`]).
     pub by: String,
 }
 
@@ -61,6 +71,39 @@ const UNREAD_F: [&str; 6] = ["PIC", "PIE", "pic", "pie", "lto", "hardened"];
 /// The one family declined by prefix: `-fsanitize=`, `-fsanitize-trap=`,
 /// `-fsanitize-recover=` and their kin each add to a list and replace nothing.
 const UNREAD_F_FAMILY: &str = "sanitize";
+
+/// `-fhardened`, as gcc's compile command and a finding's `by` spell it.
+pub const HARDENED: &str = "-fhardened";
+
+/// Its negation.
+const NO_HARDENED: &str = "-fno-hardened";
+
+/// Whether `command`'s last word of the `-fhardened` switch is `-fhardened`.
+#[must_use]
+pub fn holds_hardened(command: &[String]) -> bool {
+    command
+        .iter()
+        .rev()
+        .find(|word| *word == HARDENED || *word == NO_HARDENED)
+        .is_some_and(|word| word == HARDENED)
+}
+
+/// The record of a reading `-fhardened` forced on an arm whose own flags are `control`: the
+/// arm's last flag that sets an option this module reads, and the switch. Which of the arm's
+/// options the switch set is not read from any command: builds decide that the switch is
+/// the cause ([`crate::forced::replica`]), and the record names the arm's flag beside it.
+/// `None` for an arm that sets no option this module reads.
+#[must_use]
+pub fn by_hardened(control: &[&str]) -> Option<Overridden> {
+    let setting = control
+        .iter()
+        .rev()
+        .find(|word| option_of(word).is_some())?;
+    Some(Overridden {
+        flag: (*setting).to_owned(),
+        by: HARDENED.to_owned(),
+    })
+}
 
 /// The option `word` sets, where this module reads it: `None` for every word it does not.
 #[must_use]
@@ -303,9 +346,15 @@ pub fn query(driver: &Path, flags: &[String], control: &[&str], language: &str) 
 /// protector. The consistency rule `verdict-unearned-by-controls` holds every published
 /// finding to this, so a finding naming a flag the arm never carried, a flag the arm itself
 /// set again, or a word of another option, contradicts the report it is in. It does not hold
-/// `by` to the listing, which is not published: [`query`] says how to list it again.
+/// `by` to the listing, which is not published: [`query`] says how to list it again. A `by`
+/// of `-fhardened` is no reading of a command, and stands only as [`by_hardened`] makes it of
+/// the arm's flags.
 #[must_use]
 pub fn stands(found: &Overridden, flags: &[String]) -> bool {
+    if found.by == HARDENED {
+        let words: Vec<&str> = flags.iter().map(String::as_str).collect();
+        return by_hardened(&words).as_ref() == Some(found);
+    }
     let Some(option) = option_of(&found.flag) else {
         return false;
     };
@@ -806,5 +855,75 @@ mod tests {
             );
         }
         assert_eq!(read(&clang_at("0"), &["-fno-stack-protector"]), Ok(None));
+    }
+
+    fn owned(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_command_holds_hardened_where_its_last_word_of_the_switch_is_the_switch() {
+        for (command, holds) in [
+            (&["cc1", "-O2", "-fhardened"][..], true),
+            (&["cc1", "-fno-hardened", "-fhardened", "-O2"], true),
+            (&["cc1", "-fhardened", "-fno-hardened"], false),
+            (&["cc1", "-fno-hardened"], false),
+            (&["cc1", "-O2"], false),
+            (&["cc1", "-fhardened-usercopy", "-Wno-hardened"], false),
+        ] {
+            assert_eq!(holds_hardened(&owned(command)), holds, "{command:?}");
+        }
+    }
+
+    /// gcc 16.2.1's compile command for `-O2 -fno-stack-clash-protection` under a specs file
+    /// whose `*self_spec: +` appends `-fhardened` among other words, cut to the words read
+    /// and two that are not.
+    const GCC_UNDER_HARDENED: &str = "Reading specs from /etc/over.spec\n \
+        /usr/libexec/gcc/x86_64-redhat-linux/16/cc1 -quiet /dev/null -quiet -dumpbase null \
+        \"-mtune=generic\" -O2 -Wno-hardened -fno-stack-clash-protection -fhardened \
+        -fno-strict-overflow -o /dev/null\n";
+
+    #[test]
+    fn hardened_is_no_finding_of_a_command_and_a_record_of_the_arms_last_setting() {
+        // No reading of the command names the switch, whatever the arm.
+        let clash: &[&str] = &["-O2", "-fno-stack-clash-protection"];
+        assert_eq!(read(GCC_UNDER_HARDENED, clash), Ok(None));
+        assert_eq!(read_every(GCC_UNDER_HARDENED, clash), []);
+        assert_eq!(
+            read(GCC_UNDER_HARDENED, &["-fstrict-overflow"]),
+            Ok(Some(of("-fstrict-overflow", "-fno-strict-overflow"))),
+            "the control row: a word of the option is read from the same command"
+        );
+        // The record is the arm's last flag that is read as a setting, whatever selection
+        // words the arm carries ahead of its control.
+        let record = by_hardened(clash).expect("the arm sets an option");
+        assert_eq!(record, of("-fno-stack-clash-protection", HARDENED));
+        assert!(stands(&record, &owned(clash)));
+        assert!(stands(
+            &record,
+            &owned(&["-m32", "-fuse-ld=bfd", "-O2", "-fno-stack-clash-protection"])
+        ));
+        assert_eq!(
+            by_hardened(&["-U_A", "-D_A=0", "-O2"]),
+            Some(of("-D_A=0", HARDENED))
+        );
+        assert_eq!(
+            by_hardened(&["-fno-stack-protector", "-U_A", "-D_A=0", "-Wl,-z,now"]),
+            Some(of("-D_A=0", HARDENED))
+        );
+        for unread in [&["-O2", "-Wl,-z,norelro"][..], &["-fhardened"], &[]] {
+            assert_eq!(by_hardened(unread), None, "{unread:?}");
+        }
+        // It stands beside no other arm, and no other flag stands beside the switch.
+        assert!(!stands(&record, &owned(&["-O2"])));
+        assert!(!stands(
+            &record,
+            &owned(&["-fno-stack-clash-protection", "-fno-stack-protector"])
+        ));
+        assert!(!stands(
+            &of("-fno-stack-protector", HARDENED),
+            &owned(clash)
+        ));
+        assert!(!stands(&of("-O2", HARDENED), &owned(clash)));
     }
 }

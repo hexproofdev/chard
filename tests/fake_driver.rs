@@ -13833,13 +13833,15 @@ const WOLFI_SELF_SPEC_WORDS: [&str; 10] = [
 /// chard 0.2.0 withheld four cells of its gcc 16.2.0 in each of the three profiles: the
 /// negative control of each showed the observable, three under a word the spec set after the
 /// control's and `stack-clash-guard-page` under `-fhardened`. With the spec's `*self_spec` and
-/// a wrapper of the same shape over the host's gcc, the three cells whose word the compile
-/// command names read `on` in each profile: the compiler behind the wrapper builds a triple
-/// that discriminates, and `forced_negative` is the control as the wrapper built it.
-/// `stack-clash-guard-page` stays withheld: `-fhardened` is no word of its control's option,
-/// and nothing in the command says the flag is what turned the guard on. The rows are the cells
-/// of that report: the check, its probe, its negative control, and the word the spec set after
-/// it. Needs gcc 15 or later on x86_64, the spec's own bounds; elsewhere the gap is announced.
+/// a wrapper of the same shape over the host's gcc, the four cells read `on` in each profile:
+/// the compiler behind the wrapper builds a triple that discriminates, and `forced_negative` is
+/// the control as the wrapper built it. Three name the word of the control's option the
+/// compile command holds. `stack-clash-guard-page` names `-fhardened`, which the compiler
+/// behind, handed the spec's words with it and without it, shows to be what turned the guard
+/// on, under `bare` for the words the spec adds to the measured build too, whose command
+/// names no `-O` and so gets the spec's `-O2`. The rows are the cells of that report:
+/// the check, its probe, its negative control, and the word the spec set after it. Needs gcc
+/// 15 or later on x86_64, the spec's own bounds; elsewhere the gap is announced.
 #[expect(
     clippy::too_many_lines,
     reason = "the four cells of the report, the plain run and the loop over three profiles"
@@ -13856,30 +13858,30 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
         work.dir(),
         &format!(r#"exec "$REAL" -specs '{}' "$@""#, spec.display()),
     );
-    let cells: [(&str, &str, &[&str], Option<&str>); 4] = [
+    let cells: [(&str, &str, &[&str], &str); 4] = [
         (
             "no-strict-overflow",
             "ub-signed-overflow",
             &["-O2", "-fstrict-overflow"],
-            Some("-fno-strict-overflow"),
+            "-fno-strict-overflow",
         ),
         (
             "no-strict-aliasing",
             "ub-strict-aliasing",
             &["-O2", "-fstrict-aliasing"],
-            Some("-fno-strict-aliasing"),
+            "-fno-strict-aliasing",
         ),
         (
             "zero-init-padding-bits",
             "zero-init-padding",
             &["-fzero-init-padding-bits=standard"],
-            Some("-fzero-init-padding-bits=all"),
+            "-fzero-init-padding-bits=all",
         ),
         (
             "stack-clash-guard-page",
             "stack-clash",
             &["-O2", "-fno-stack-clash-protection"],
-            None,
+            "-fhardened",
         ),
     ];
     let probes: Vec<&str> = cells
@@ -13911,7 +13913,7 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
         assert!(controls["forced_negative"].is_null(), "{check}: {controls}");
     }
 
-    let (mut read, mut withheld) = (0, 0);
+    let mut read = 0;
     let mut spec_words = WOLFI_SELF_SPEC_WORDS.to_vec();
     spec_words.sort_unstable();
     for profile in ["bare", "bare-optimized", "openssf-tldr"] {
@@ -13932,20 +13934,6 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
             let cell = observation(&report, check);
             let at = format!("{profile} {check}");
             let controls = &cell["controls"];
-            let Some(by) = by else {
-                assert_eq!(cell["verdict"], "probe-invalid", "{at}: {cell}");
-                assert_eq!(
-                    controls["withheld_because"], "negative-also-shows",
-                    "{at}: {controls}"
-                );
-                assert!(controls["forced_negative"].is_null(), "{at}: {controls}");
-                assert_eq!(
-                    controls["negative"]["outcome"], "present",
-                    "{at}: {controls}"
-                );
-                withheld += 1;
-                continue;
-            };
             assert_eq!(cell["verdict"], "on", "{at}: {cell}");
             assert_eq!(controls["discriminating"], true, "{at}: {controls}");
             assert!(controls["withheld_because"].is_null(), "{at}: {controls}");
@@ -13969,7 +13957,11 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
                 serde_json::json!(negative),
                 "{at}: {controls}"
             );
-            assert_eq!(forced["overridden"]["by"], by, "{at}: {controls}");
+            assert_eq!(
+                forced["overridden"],
+                serde_json::json!({ "flag": negative.last(), "by": by }),
+                "{at}: {controls}"
+            );
             assert!(forced["overridden_unread"].is_null(), "{at}: {controls}");
             // The wrapper built the forced arm, and one other driver every arm of the triple.
             let built = |arm: &str| controls[arm]["build"]["argv"][0].clone();
@@ -13994,10 +13986,307 @@ fn the_protections_wolfis_gcc_wrapper_forces_read_on_beside_the_arm_that_shows_t
             read += 1;
         }
     }
+    assert_eq!(read, 12, "four cells read forced in each of three profiles");
+}
+
+/// The wrappers of the test below, over `$REAL`: a name, the script, the check read, and
+/// whether it reads `on` as forced by `-fhardened`. `$REPEATS` and `$CONDITIONAL` are the
+/// two specs files beside.
+const HARDENED_WRAPPERS: [(&str, &str, &str, bool); 8] = [
+    (
+        "appended",
+        r#"exec "$REAL" "$@" -fhardened"#,
+        "stack-clash-guard-page",
+        true,
+    ),
+    (
+        "first",
+        r#"exec "$REAL" -fhardened "$@""#,
+        "stack-clash-guard-page",
+        true,
+    ),
+    (
+        "beside-stack-check",
+        r#"exec "$REAL" "$@" -fhardened -Wno-hardened -fstack-check"#,
+        "stack-clash-guard-page",
+        false,
+    ),
+    (
+        "stack-check-alone",
+        r#"exec "$REAL" "$@" -fstack-check"#,
+        "stack-clash-guard-page",
+        false,
+    ),
+    (
+        "negated",
+        r#"exec "$REAL" "$@" -fhardened -fno-hardened -fstack-check"#,
+        "stack-clash-guard-page",
+        false,
+    ),
+    (
+        "conditional-on-the-controls-word",
+        r#"exec "$REAL" -specs '$CONDITIONAL' "$@""#,
+        "stack-clash-guard-page",
+        false,
+    ),
+    (
+        "repeats-the-controls-word",
+        r#"exec "$REAL" -specs '$REPEATS' "$@""#,
+        "stack-clash-guard-page",
+        false,
+    ),
+    (
+        "canary-by-a-link-word",
+        r#"exec "$REAL" "$@" -fhardened -Wno-hardened -Wl,-u,__stack_chk_fail"#,
+        "canary-emitted",
+        false,
+    ),
+];
+
+/// A specs file that repeats the stack-clash control's own word after `-fhardened`.
+const HARDENED_REPEATS_SPEC: &str = "*self_spec:\n+ -fhardened -fno-stack-clash-protection\n\n";
+
+/// A specs file that passes `-fhardened` to every build and `-fstack-check` to each that does
+/// not carry the stack-clash control's word, the measured build among them.
+const HARDENED_CONDITIONAL_SPEC: &str =
+    "*self_spec:\n+ -fhardened -Wno-hardened %{!fno-stack-clash-protection:-fstack-check}\n\n";
+
+/// A wrapper that passes `-fhardened` reads a check `on` only where the compiler behind shows
+/// the switch to be what turned the observable on. Each row of [`HARDENED_WRAPPERS`] is a
+/// wrapper over the host's gcc, read on one check:
+///
+/// - `appended`, `first`: the switch alone turns the stack-clash guard on against the
+///   control's `-fno-stack-clash-protection`.
+/// - `beside-stack-check`: gcc leaves the guard off and `-fstack-check` probes the stack
+///   itself, so the words without the switch show the observable too. `stack-check-alone`
+///   enters no forced reading, and in `negated` the command holds no switch.
+/// - `conditional-on-the-controls-word`: the measured build gets `-fstack-check`, the control
+///   does not, and the measured build's words show the observable without the switch.
+/// - `repeats-the-controls-word`: the guard is on, and the wrapper's command cannot be handed
+///   to the compiler behind, which lists once a word gcc lists twice.
+/// - `canary-by-a-link-word`: every link references `__stack_chk_fail`, and the switch yields
+///   to the control's `-fno-stack-protector`, so the compiler behind shows no canary.
+///
+/// Needs gcc 14 or later on x86_64, the first with `-fhardened`; elsewhere the gap is
+/// announced.
+#[test]
+fn a_check_behind_hardened_reads_on_only_where_the_switch_is_what_turned_it_on() {
+    if !can_run("that a protection -fhardened turns on is read from builds") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "hardened-forced");
+    let run = |name: &str, driver: &Path| {
+        let dir = work.dir().join(format!("{name}-run"));
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let probes = ["--probe", "stack-clash", "--probe", "stack-canary"];
+        let report = measure(
+            driver,
+            &dir,
+            &[&["--profile", "bare"][..], &probes].concat(),
+        );
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        report
+    };
+    let plain = run("plain", Path::new(&real_cc()));
+    if gcc_major(&plain).is_none_or(|major| major < 14) || !targets_x86_64(&plain) {
+        common::capability_gap(
+            "a protection read behind -fhardened",
+            "the host's cc is not gcc 14 or later on x86_64, the first gcc with -fhardened",
+        );
+        return;
+    }
+    let spec = |name: &str, text: &str| {
+        let path = work.dir().join(name);
+        std::fs::write(&path, text).expect("the specs file");
+        path.display().to_string()
+    };
+    let repeats = spec("repeats.spec", HARDENED_REPEATS_SPEC);
+    let conditional = spec("conditional.spec", HARDENED_CONDITIONAL_SPEC);
+    let (mut read, mut withheld) = (0, 0);
+    for (name, script, check, forced) in HARDENED_WRAPPERS {
+        let script = script
+            .replace("$REPEATS", &repeats)
+            .replace("$CONDITIONAL", &conditional);
+        let driver = fake_driver_named(work.dir(), name, &real_cc(), &script);
+        let report = run(name, &driver);
+        let cell = observation(&report, check);
+        let controls = &cell["controls"];
+        let negative = &controls["negative"];
+        if forced {
+            assert_eq!(cell["verdict"], "on", "{name}: {cell}");
+            assert_eq!(
+                controls["forced_negative"]["overridden"],
+                serde_json::json!({ "flag": "-fno-stack-clash-protection", "by": "-fhardened" }),
+                "{name}: {controls}"
+            );
+            assert_eq!(
+                controls["forced_negative"]["outcome"], "present",
+                "{name}: {controls}"
+            );
+            assert_eq!(negative["outcome"], "absent", "{name}: {controls}");
+            read += 1;
+        } else {
+            assert_eq!(cell["verdict"], "probe-invalid", "{name}: {cell}");
+            assert_eq!(
+                controls["withheld_because"], "negative-also-shows",
+                "{name}: {controls}"
+            );
+            assert!(controls["forced_negative"].is_null(), "{name}: {controls}");
+            assert_eq!(negative["outcome"], "present", "{name}: {controls}");
+            for key in ["overridden", "overridden_unread"] {
+                assert!(negative[key].is_null(), "{name} {key}: {controls}");
+            }
+            withheld += 1;
+        }
+    }
     assert_eq!(
         (read, withheld),
-        (9, 3),
-        "three cells read forced and one withheld, in each of three profiles"
+        (2, 6),
+        "two wrappers force the guard by the switch and six withhold"
+    );
+}
+
+/// The words a wrapper adds to the measured build are those it adds under that build's own
+/// flags, and they are tried after the control's flags. Two specs files pass `-fhardened` to
+/// every build:
+///
+/// - One adds `-fstack-check` where the command names `-O1`. Under a profile of `-O1` the
+///   measured build carries it and the control, built at `-O2`, does not: the triple
+///   withholds. Under `bare` no build names `-O1`, and the guard reads `on`.
+/// - One adds a word that probes nothing where the control's flag is absent. Under
+///   `openssf-tldr`, which sets `-fstack-clash-protection` itself, the second pair is built
+///   after the control's flags and the guard reads `on`: after the profile's, the build
+///   without the switch would show the guard the profile asks for.
+///
+/// Needs gcc 14 or later on x86_64; elsewhere the gap is announced.
+#[test]
+fn the_measured_builds_words_are_read_under_its_flags_and_tried_under_the_controls() {
+    if !can_run("that the words a wrapper adds to the measured build are tried too") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "hardened-measured");
+    let rows: [(&str, &str, &[&str], bool); 3] = [
+        (
+            "stack-check-at-o1",
+            "*self_spec:\n+ -fhardened -Wno-hardened %{O1:-fstack-check}\n\n",
+            &["--profile", "explicit", "--flags", "-O1"],
+            false,
+        ),
+        (
+            "stack-check-at-o1-bare",
+            "*self_spec:\n+ -fhardened -Wno-hardened %{O1:-fstack-check}\n\n",
+            &["--profile", "bare"],
+            true,
+        ),
+        (
+            "a-harmless-word-under-the-profile",
+            "*self_spec:\n+ -fhardened -Wno-hardened \
+             %{!fno-stack-clash-protection:-fno-strict-aliasing}\n\n",
+            &["--profile", "openssf-tldr"],
+            true,
+        ),
+    ];
+    for (name, spec, profile, forced) in rows {
+        let path = work.dir().join(format!("{name}.spec"));
+        std::fs::write(&path, spec).expect("the specs file");
+        let script = format!(r#"exec "$REAL" -specs '{}' "$@""#, path.display());
+        let driver = fake_driver_named(work.dir(), name, &real_cc(), &script);
+        let dir = work.dir().join(format!("{name}-run"));
+        std::fs::create_dir_all(&dir).expect("a workdir for the run");
+        let report = measure(
+            &driver,
+            &dir,
+            &[profile, &["--probe", "stack-clash"][..]].concat(),
+        );
+        if gcc_major(&report).is_none_or(|major| major < 14) || !targets_x86_64(&report) {
+            common::capability_gap(
+                "the measured build's words behind -fhardened",
+                "the host's cc is not gcc 14 or later on x86_64, the first gcc with -fhardened",
+            );
+            return;
+        }
+        assert_schema_valid(name, &report);
+        assert_eq!(report["consistency"]["status"], "consistent", "{name}");
+        let cell = observation(&report, "stack-clash-guard-page");
+        let controls = &cell["controls"];
+        if forced {
+            assert_eq!(cell["verdict"], "on", "{name}: {cell}");
+            assert_eq!(
+                controls["forced_negative"]["overridden"]["by"], "-fhardened",
+                "{name}: {controls}"
+            );
+        } else {
+            assert_eq!(cell["verdict"], "probe-invalid", "{name}: {cell}");
+            assert_eq!(
+                controls["withheld_because"], "negative-also-shows",
+                "{name}: {controls}"
+            );
+            assert!(controls["forced_negative"].is_null(), "{name}: {controls}");
+        }
+    }
+}
+
+/// The switch is the cause only where it sets the option itself. A wrapper passes
+/// `-fhardened` and includes a header that raises `_FORTIFY_SOURCE` wherever `__PIE__` is
+/// defined, which the switch defines. Fortification then shows only beside the wrapper's
+/// words with the switch among them, and the switch alone shows none against the control's
+/// `-D_FORTIFY_SOURCE=0`, so the triple withholds. The same wrapper does force the
+/// stack-clash guard, the control row.
+///
+/// Needs gcc 14 or later on x86_64; elsewhere the gap is announced.
+#[test]
+fn an_observable_made_of_what_hardened_defines_is_not_forced_by_the_switch() {
+    if !can_run("that -fhardened is the cause only where it sets the option itself") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "hardened-header");
+    let header = work.dir().join("raise.h");
+    std::fs::write(
+        &header,
+        "#if defined(__PIE__)\n#undef _FORTIFY_SOURCE\n#define _FORTIFY_SOURCE 3\n#endif\n",
+    )
+    .expect("the header");
+    let driver = fake_driver(
+        work.dir(),
+        &format!(
+            r#"exec "$REAL" "$@" -fhardened -Wno-hardened -include '{}'"#,
+            header.display()
+        ),
+    );
+    let dir = work.dir().join("run");
+    std::fs::create_dir_all(&dir).expect("a workdir for the run");
+    let profile = [
+        "--profile",
+        "explicit",
+        "--flags",
+        "-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0",
+    ];
+    let probes = ["--probe", "toolchain-macros", "--probe", "stack-clash"];
+    let report = measure(&driver, &dir, &[&profile[..], &probes].concat());
+    if gcc_major(&report).is_none_or(|major| major < 14) || !targets_x86_64(&report) {
+        common::capability_gap(
+            "an observable made of what -fhardened defines",
+            "the host's cc is not gcc 14 or later on x86_64, the first gcc with -fhardened",
+        );
+        return;
+    }
+    assert_schema_valid("hardened-header", &report);
+    assert_eq!(report["consistency"]["status"], "consistent");
+    let cell = observation(&report, "fortify-requested");
+    let controls = &cell["controls"];
+    assert_eq!(cell["verdict"], "probe-invalid", "{cell}");
+    assert_eq!(
+        controls["withheld_because"], "negative-also-shows",
+        "{controls}"
+    );
+    assert_eq!(controls["negative"]["outcome"], "present", "{controls}");
+    assert!(controls["forced_negative"].is_null(), "{controls}");
+    let guard = observation(&report, "stack-clash-guard-page");
+    assert_eq!(guard["verdict"], "on", "{guard}");
+    assert_eq!(
+        guard["controls"]["forced_negative"]["overridden"]["by"], "-fhardened",
+        "{guard}"
     );
 }
 
