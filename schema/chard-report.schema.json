@@ -3375,6 +3375,23 @@
             }
           ],
           "description": "Why the triple licensed no verdict, as a named set open to values a later chard adds, beside the sentence in `failure_reason`; present exactly when `discriminating` is false. `negative-overridden` and `positive-overridden` are `negative-also-shows` and `positive-silent` where the driver's compile command under that arm's flags sets the arm's option otherwise (the arm's `overridden` holds both words), which does not show that the override is why the control misbehaved."
+        },
+        "withheld_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "target",
+                "artifact",
+                "toolchain",
+                "environment",
+                "instrument"
+              ]
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "What `withheld_because` is about, in the words of `gating.kind`, as a named set open to values a later chard adds; present exactly when `withheld_because` is. Every cause chard writes is `instrument`: a triple that did not discriminate shows only that the controls could not tell the flag from its absence. Where the observation carries `gating`, a rule decided its verdict, and `gating.kind` is the observation's kind."
         }
       }
     },
@@ -3690,6 +3707,23 @@
                 "inapplicable"
               ],
               "description": "The class of `rule`'s premise in the table of the chard that wrote the report, which fixes the observation's one verdict: `toolchain-fact` publishes `unsupported`, `instrument-limitation` publishes `indeterminate`, and `inapplicable` publishes `not-applicable`. A reader sorts the observation by this class, and by its own table's only where this is absent."
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "target",
+                    "artifact",
+                    "toolchain",
+                    "environment",
+                    "instrument"
+                  ]
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "What `rule`'s reason is about, as a named set open to values a later chard adds, so a reader can group withheld observations by chard's own word. It decides no verdict: `premise` does. `target`: the check belongs to another architecture or has none on this one. `artifact`: the artifact under measurement has no place for the observable. `toolchain`: the compiler, the linker, the C or C++ library, or the measured system's own kernel does not offer it. `environment`: where it was measured cannot show it, as a container, a kernel the caller did not say is the system's own, a processor or machine without the feature, or an emulator. `instrument`: chard could not read it. `target` holds `arch-gated`, `no-check-on-target`, `arch-outside-table`. `artifact` holds `artifact-cannot-carry-observable`. `toolchain` holds `libc-declared`, `compiler-declared`, `flag-unknown-to-driver`, `flag-refused-by-driver`, `linker-keyword-ignored`, `stdlib-lacks-observable`, `fortify-level-declined`, `link-drops-marking`, `subobject-bound-lost-in-wrapper`, `kernel-lacks-shadow-stack`, `stdlib-leaves-no-handler-symbol`. `environment` holds `needs-vm`, `execution-mode-assumed`, `cpu-lacks-shadow-stack`, `machine-lacks-bti`, `machine-lacks-pac`, `cpu-shows-no-fpac`, `run-under-emulation`. `instrument` holds every other rule."
             },
             "reason": {
               "type": "string",

@@ -157,6 +157,14 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     other fortify checks but `fortify-requested` do there, where 0.2.0 read `probe-invalid`
     under `positive-indeterminate`. On OpenBSD `fortify-level-ge-2-percent-n` is the exception
     and reads `probe-invalid` as before: its `printf` aborts on `%n`.
+20. Where a pipeline keeps its own list of rule ids to group withheld cells, read the kind
+    instead: `gating.kind` beside `gating.rule` and `controls.withheld_kind` beside
+    `controls.withheld_because`, each `target`, `artifact`, `toolchain`, `environment` or
+    `instrument`, an open enumeration. Every cause of a withheld triple is `instrument`; where
+    a rule decided the verdict, the observation's kind is `gating.kind`. An observation with
+    neither a rule nor a cause, one `coverage.withholding` counts under `no_named_cause`,
+    carries no kind. The digest carries neither key. DESIGN.md says why each rule that could
+    sit in two kinds sits where it does. No verdict, premise or rule id moves.
 
 ## 0.2.0
 

@@ -2037,25 +2037,125 @@ fn the_premise_vocabulary_matches_the_code_and_names_each_verdict() {
 }
 
 #[test]
-fn every_published_gating_carries_its_rules_premise() {
-    if !can_run("that every gating in a measured report carries its rule's premise class") {
+fn the_kind_vocabulary_matches_the_code_and_lists_each_rule() {
+    use chard::report::WithheldBecause;
+    use chard::report::gating_rule::{ALL, Kind};
+    let schema = schema();
+    let emitted: BTreeSet<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
+    let gating_kind = &schema["$defs"]["observation"]["properties"]["gating"]["properties"]["kind"];
+    let withheld_kind = &schema["$defs"]["controls"]["properties"]["withheld_kind"];
+    for (path, node) in [
+        ("gating.kind", gating_kind),
+        ("controls.withheld_kind", withheld_kind),
+    ] {
+        let declared: BTreeSet<&str> = vocabulary_of(node)
+            .as_array()
+            .unwrap_or_else(|| panic!("{path} declares an enum"))
+            .iter()
+            .map(|v| v.as_str().expect("enum values are strings"))
+            .collect();
+        assert_eq!(
+            emitted, declared,
+            "{path} disagrees between code and schema"
+        );
+    }
+
+    // Each kind's meaning, then its rules; one kind is the rest, so a rule added to any
+    // other kind and not listed fails here.
+    let description = gating_kind["description"]
+        .as_str()
+        .expect("gating.kind carries a description");
+    assert_eq!(
+        description.matches("holds every other rule").count(),
+        1,
+        "one kind, and only one, is the rest"
+    );
+    for &kind in Kind::ALL {
+        let name = kind.as_str();
+        assert!(
+            description.contains(&format!("`{name}`: ")),
+            "the gating.kind description does not say what `{name}` means"
+        );
+        let marker = format!("`{name}` holds ");
+        let held = description
+            .split_once(marker.as_str())
+            .unwrap_or_else(|| panic!("the gating.kind description has no {marker:?}"))
+            .1
+            .split_once('.')
+            .map_or("", |(list, _)| list);
+        if held == "every other rule" {
+            continue;
+        }
+        let listed: BTreeSet<&str> = held.split('`').skip(1).step_by(2).collect();
+        let class: BTreeSet<&str> = ALL
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(
+            listed, class,
+            "the gating.kind description's `{name}` list is not the rules of that kind"
+        );
+    }
+
+    let description = withheld_kind["description"]
+        .as_str()
+        .expect("controls.withheld_kind carries a description");
+    assert!(
+        description.contains("Every cause chard writes is `instrument`"),
+        "{description}"
+    );
+    for cause in WithheldBecause::ALL {
+        assert_eq!(cause.kind(), Kind::Instrument, "{}", cause.as_str());
+    }
+}
+
+#[test]
+fn every_published_gating_carries_its_rules_premise_and_kind() {
+    if !can_run("that every gating in a measured report carries its rule's premise and kind") {
         return;
     }
     let report = shared_report("bare");
     let mut fed = 0;
     for o in report["observations"].as_array().expect("observations") {
+        // Every withheld triple names its cause's kind, and no other triple names one.
+        if o["controls"]["discriminating"] == false {
+            let cause = o["controls"]["withheld_because"].as_str();
+            let kind = chard::report::WithheldBecause::ALL
+                .iter()
+                .find(|c| Some(c.as_str()) == cause)
+                .unwrap_or_else(|| panic!("{}: {cause:?} is a cause chard writes", o["check"]))
+                .kind();
+            assert_eq!(
+                o["controls"]["withheld_kind"].as_str(),
+                Some(kind.as_str()),
+                "{}: controls.withheld_kind",
+                o["check"]
+            );
+        } else {
+            assert!(
+                o["controls"].get("withheld_kind").is_none(),
+                "{}: controls.withheld_kind beside a triple that discriminated",
+                o["check"]
+            );
+        }
         let Some(gating) = o.get("gating") else {
             continue;
         };
         fed += 1;
         let rule = gating["rule"].as_str().expect("gating.rule is a string");
-        let class = chard::report::gating_rule::by_id(rule)
-            .unwrap_or_else(|| panic!("{rule} is in the table"))
-            .premise;
+        let row = chard::report::gating_rule::by_id(rule)
+            .unwrap_or_else(|| panic!("{rule} is in the table"));
         assert_eq!(
             gating["premise"].as_str(),
-            Some(class.as_str()),
+            Some(row.premise.as_str()),
             "{}: gating.premise beside {rule}",
+            o["check"]
+        );
+        assert_eq!(
+            gating["kind"].as_str(),
+            Some(row.kind.as_str()),
+            "{}: gating.kind beside {rule}",
             o["check"]
         );
     }
@@ -3569,6 +3669,12 @@ const VOCABULARIES: &[(&str, &str)] = &[
     ),
     ("/properties/profile/properties/flags_source", "pinned"),
     ("/$defs/controls/properties/withheld_because", "pinned"),
+    // Both pinned by `the_kind_vocabulary_matches_the_code_and_lists_each_rule`.
+    ("/$defs/controls/properties/withheld_kind", "pinned"),
+    (
+        "/$defs/observation/properties/gating/properties/kind",
+        "pinned",
+    ),
     // Pinned by `the_fact_entry_kinds_match_the_code`.
     ("/$defs/fact_entry/properties/kind", "pinned"),
     // Pinned against `link_inputs::LinkageForm::ALL` by

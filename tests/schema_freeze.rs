@@ -78,9 +78,14 @@ const OPEN: &[(&str, &str)] = &[
         "/$defs/controls/properties/regime_negative/properties/outcome",
     ),
     ("report", "/$defs/controls/properties/withheld_because"),
+    ("report", "/$defs/controls/properties/withheld_kind"),
     (
         "report",
         "/$defs/observation/properties/gating/properties/rule",
+    ),
+    (
+        "report",
+        "/$defs/observation/properties/gating/properties/kind",
     ),
     // Check ids, open as `gating.rule` is: the ids name the checks this corpus has, so a
     // report of this chard_schema may carry a check a later chard adds.

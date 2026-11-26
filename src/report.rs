@@ -397,6 +397,26 @@ impl WithheldBecause {
         }
     }
 
+    /// What the cause is about, published as `controls.withheld_kind`. A triple that did
+    /// not discriminate shows only that chard's controls could not tell the flag from its
+    /// absence. A rule that reads more ([`gating_rule::Stage::Declared`]) has a kind of its
+    /// own, the one beside `gating.rule`, which is the observation's.
+    #[must_use]
+    pub const fn kind(self) -> gating_rule::Kind {
+        match self {
+            Self::NegativeAlsoShows
+            | Self::NegativeOverridden
+            | Self::NegativeIndeterminate
+            | Self::NegativeUnevaluable
+            | Self::PositiveSilent
+            | Self::PositiveOverridden
+            | Self::PositiveIndeterminate
+            | Self::PositiveUnevaluable
+            | Self::RegimeConfounded
+            | Self::RegimeUnevaluable => gating_rule::Kind::Instrument,
+        }
+    }
+
     /// The sentence a reader gets.
     #[must_use]
     pub fn sentence(self) -> &'static str {
@@ -443,9 +463,10 @@ impl Serialize for Discrimination {
                 map.end()
             }
             Self::Withheld(cause) => {
-                let mut map = serializer.serialize_map(Some(3))?;
+                let mut map = serializer.serialize_map(Some(4))?;
                 map.serialize_entry("discriminating", &false)?;
                 map.serialize_entry("withheld_because", cause.as_str())?;
+                map.serialize_entry("withheld_kind", &cause.kind())?;
                 map.serialize_entry("failure_reason", cause.sentence())?;
                 map.end()
             }
@@ -1089,6 +1110,55 @@ pub mod gating_rule {
         written.or_else(|| rule.and_then(by_id).map(|r| r.premise))
     }
 
+    /// What a reason to hold no verdict is about, so a reader can group withheld cells by
+    /// chard's own word. Each gating rule and each [`super::WithheldBecause`] has one. It
+    /// decides no verdict: the premise does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Kind {
+        /// The check belongs to another architecture or has none on this one.
+        Target,
+        /// The artifact under measurement has no place for the observable.
+        Artifact,
+        /// The compiler, the linker, the C or C++ library, or the measured system's own
+        /// kernel does not offer it.
+        Toolchain,
+        /// Where it was measured cannot show it: a container, a kernel the caller did not
+        /// say is the system's own, a processor or machine without the feature, or an
+        /// emulator.
+        Environment,
+        /// chard could not read it.
+        Instrument,
+    }
+
+    impl Kind {
+        /// Every kind, so a test can enumerate them.
+        pub const ALL: &'static [Self] = &[
+            Self::Target,
+            Self::Artifact,
+            Self::Toolchain,
+            Self::Environment,
+            Self::Instrument,
+        ];
+
+        /// The kind as `gating.kind` and `controls.withheld_kind` spell it.
+        #[must_use]
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Target => "target",
+                Self::Artifact => "artifact",
+                Self::Toolchain => "toolchain",
+                Self::Environment => "environment",
+                Self::Instrument => "instrument",
+            }
+        }
+    }
+
+    impl serde::Serialize for Kind {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+
     /// Where on the ladder a rule is consulted, first to last: the order
     /// `measure::measure_probe`, `measure::run_check`, `measure::settle` and then
     /// `report::withhold_on_contradicted_target` run in.
@@ -1371,6 +1441,8 @@ pub mod gating_rule {
     pub struct Rule {
         pub id: &'static str,
         pub premise: Premise,
+        /// What the reason is about, published as `gating.kind`.
+        pub kind: Kind,
         /// The premise, in one line: the fact the rule rests on and why its class is the
         /// one it has.
         pub statement: &'static str,
@@ -1397,6 +1469,7 @@ pub mod gating_rule {
         }
     }
 
+    use Kind::{Artifact, Environment, Instrument, Target, Toolchain};
     use Premise::{Inapplicable, InstrumentLimitation, ToolchainFact};
 
     /// The check's mechanism is absent from the architecture under measurement, which
@@ -1408,6 +1481,7 @@ pub mod gating_rule {
     pub const ARCH: Rule = Rule {
         id: "arch-gated",
         premise: ToolchainFact,
+        kind: Target,
         statement: "the target architecture has no such mechanism",
         stage: Stage::Applicability,
         arms: &[],
@@ -1419,6 +1493,7 @@ pub mod gating_rule {
     pub const NO_CHECK_ON_TARGET: Rule = Rule {
         id: "no-check-on-target",
         premise: InstrumentLimitation,
+        kind: Target,
         statement: "the target has a mechanism for the question",
         stage: Stage::Applicability,
         arms: &[],
@@ -1430,6 +1505,7 @@ pub mod gating_rule {
     pub const ARCH_OUTSIDE_TABLE: Rule = Rule {
         id: "arch-outside-table",
         premise: InstrumentLimitation,
+        kind: Target,
         statement: "the mechanism table has no row for the target",
         stage: Stage::Applicability,
         arms: &[],
@@ -1439,6 +1515,7 @@ pub mod gating_rule {
     pub const NEEDS_VM: Rule = Rule {
         id: "needs-vm",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the run's container, not the toolchain",
         stage: Stage::Applicability,
         arms: &[],
@@ -1452,6 +1529,7 @@ pub mod gating_rule {
     pub const EXECUTION_MODE_ASSUMED: Rule = Rule {
         id: "execution-mode-assumed",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "chard's default of `host`",
         stage: Stage::Applicability,
         arms: &[],
@@ -1463,6 +1541,7 @@ pub mod gating_rule {
     pub const LIBC_DECLARED: Rule = Rule {
         id: "libc-declared",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "forced on, absent or unanswered, and the libc is declared",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1472,6 +1551,7 @@ pub mod gating_rule {
     pub const COMPILER_DECLARED: Rule = Rule {
         id: "compiler-declared",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "forced on, absent, and the family is declared",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1481,6 +1561,7 @@ pub mod gating_rule {
     pub const FLAG_UNKNOWN: Rule = Rule {
         id: "flag-unknown-to-driver",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the driver said so on its own stderr",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1494,6 +1575,7 @@ pub mod gating_rule {
     pub const FLAG_REFUSED: Rule = Rule {
         id: "flag-refused-by-driver",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the driver declined on its own stderr",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1508,6 +1590,7 @@ pub mod gating_rule {
     pub const NO_UNHARDENED_STATE: Rule = Rule {
         id: "unhardened-state-unbuildable",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the triple lost its absent arm",
         stage: Stage::Declared,
         arms: &[Arm::Negative],
@@ -1521,6 +1604,7 @@ pub mod gating_rule {
     pub const LINKER_KEYWORD_IGNORED: Rule = Rule {
         id: "linker-keyword-ignored",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the linker said it ignored the keyword",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1535,6 +1619,7 @@ pub mod gating_rule {
     pub const STDLIB_LACKS_OBSERVABLE: Rule = Rule {
         id: "stdlib-lacks-observable",
         premise: Inapplicable,
+        kind: Toolchain,
         statement: "the observable belongs to another standard library",
         stage: Stage::Declared,
         arms: &[Arm::Clean, Arm::Measured],
@@ -1544,6 +1629,7 @@ pub mod gating_rule {
     pub const FORTIFY_LEVEL_DECLINED: Rule = Rule {
         id: "fortify-level-declined",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the C library's headers, as the profile selects them, settled lower in \
                     their own macros",
         stage: Stage::Declared,
@@ -1554,6 +1640,7 @@ pub mod gating_rule {
     pub const SCAFFOLDING: Rule = Rule {
         id: "scaffolding-unbuildable",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's chain did not build",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1570,6 +1657,7 @@ pub mod gating_rule {
     pub const LINK_DROPS_MARKING: Rule = Rule {
         id: "link-drops-marking",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the compiler marked the object and the link cleared the mark",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1581,6 +1669,7 @@ pub mod gating_rule {
     pub const SUBOBJECT_BOUND_LOST_IN_WRAPPER: Rule = Rule {
         id: "subobject-bound-lost-in-wrapper",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the compiler's subobject bound does not survive the libc's wrapper",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1591,6 +1680,7 @@ pub mod gating_rule {
     pub const KERNEL_LACKS_SHADOW_STACK: Rule = Rule {
         id: "kernel-lacks-shadow-stack",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the measured system's kernel has no user shadow stack",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1602,6 +1692,7 @@ pub mod gating_rule {
     pub const CPU_LACKS_SHADOW_STACK: Rule = Rule {
         id: "cpu-lacks-shadow-stack",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the CPU chard's run was handed has no shadow stack",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1613,6 +1704,7 @@ pub mod gating_rule {
     pub const MACHINE_LACKS_BTI: Rule = Rule {
         id: "machine-lacks-bti",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the machine chard's run was handed supports BTI for no program",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1623,6 +1715,7 @@ pub mod gating_rule {
     pub const MACHINE_LACKS_PAC: Rule = Rule {
         id: "machine-lacks-pac",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the machine chard's run was handed authenticates no return address",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1635,6 +1728,7 @@ pub mod gating_rule {
     pub const CPU_SHOWS_NO_FPAC: Rule = Rule {
         id: "cpu-shows-no-fpac",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the CPU chard's run was handed reads no FEAT_FPAC",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1646,6 +1740,7 @@ pub mod gating_rule {
     pub const OPT_IN_NOT_HONOURED: Rule = Rule {
         id: "opt-in-not-honoured",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the C library did not show that the positive control's opt-in reached it",
         stage: Stage::Declared,
         arms: &[Arm::Positive],
@@ -1657,6 +1752,7 @@ pub mod gating_rule {
     pub const LOADER_REFUSES_EXECSTACK: Rule = Rule {
         id: "loader-refuses-execstack",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the C library's loader refused the executable-stack control",
         stage: Stage::Declared,
         arms: &[Arm::Negative],
@@ -1668,6 +1764,7 @@ pub mod gating_rule {
     pub const LINK_INPUTS_UNMATCHED: Rule = Rule {
         id: "link-inputs-unmatched-by-arms",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's arms cannot carry what chose the measured link's startup objects",
         stage: Stage::Link,
         arms: &[Arm::Measured, Arm::Positive, Arm::Negative],
@@ -1680,6 +1777,7 @@ pub mod gating_rule {
     pub const CLEAN_LINK_UNMATCHED: Rule = Rule {
         id: "clean-link-unmatched-by-measured",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the clean build a default-asking check reads was not shown to link with the linker and directories the measured build does",
         stage: Stage::Link,
         arms: &[Arm::Measured, Arm::Positive, Arm::Negative],
@@ -1691,6 +1789,7 @@ pub mod gating_rule {
     pub const COMPILE_INPUTS_UNMATCHED: Rule = Rule {
         id: "compile-inputs-unmatched-by-arms",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's arms cannot carry what chose the measured compile's headers and predefined macros",
         stage: Stage::Compile,
         arms: &[Arm::Measured, Arm::Positive, Arm::Negative],
@@ -1703,6 +1802,7 @@ pub mod gating_rule {
     pub const SANITIZER_GROUP_UNMEASURED: Rule = Rule {
         id: "sanitizer-group-unmeasured",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the compile enabled a sanitizer group whose mode the probe's functions did not establish",
         stage: Stage::Sanitizer,
         arms: &[Arm::Measured],
@@ -1714,6 +1814,7 @@ pub mod gating_rule {
     pub const SIGNED_OVERFLOW_SANITIZED: Rule = Rule {
         id: "signed-overflow-sanitized",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the measured compile enables the signed-integer-overflow sanitizer",
         stage: Stage::Sanitizer,
         arms: &[Arm::Measured],
@@ -1726,6 +1827,7 @@ pub mod gating_rule {
     pub const LTO_CODEGEN_AT_LINK: Rule = Rule {
         id: "lto-codegen-at-link",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the compile hands the link compiler IR and does not resolve to -fPIC or -fpic",
         stage: Stage::Lto,
         arms: &[Arm::Measured],
@@ -1736,6 +1838,7 @@ pub mod gating_rule {
     pub const MACRO_SPOOFED: Rule = Rule {
         id: "macro-supplied-by-profile",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the reading is of the list",
         stage: Stage::Spoof,
         arms: &[Arm::Measured],
@@ -1746,6 +1849,7 @@ pub mod gating_rule {
     pub const NO_DRIVER: Rule = Rule {
         id: "no-driver",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's name rewrite beside the C driver missed",
         stage: Stage::Driver,
         arms: &[],
@@ -1755,6 +1859,7 @@ pub mod gating_rule {
     pub const UNMEASURED: Rule = Rule {
         id: "probe-unmeasured",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "a stage of chard's probe failed",
         stage: Stage::Probe,
         arms: &[],
@@ -1764,6 +1869,7 @@ pub mod gating_rule {
     pub const ARTIFACT_CANNOT_CARRY: Rule = Rule {
         id: "artifact-cannot-carry-observable",
         premise: Inapplicable,
+        kind: Artifact,
         statement: "the artifact's own type has no place for the observable",
         stage: Stage::Artifact,
         arms: &[Arm::Measured],
@@ -1776,6 +1882,7 @@ pub mod gating_rule {
     pub const LINK_MODE_CONTRADICTED: Rule = Rule {
         id: "artifact-contradicts-link-mode",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard reads the link classification and it contradicts the output kind \
                     the probe asked the driver for",
         stage: Stage::Artifact,
@@ -1786,6 +1893,7 @@ pub mod gating_rule {
     pub const ARTIFACT_UNREADABLE: Rule = Rule {
         id: "artifact-unreadable",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's reader did not finish",
         stage: Stage::Artifact,
         arms: &[Arm::Measured],
@@ -1797,6 +1905,7 @@ pub mod gating_rule {
     pub const ARTIFACT_LTO_IR: Rule = Rule {
         id: "artifact-holds-lto-ir",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard reads generated code or its self-report and the object holds only compiler IR",
         stage: Stage::Artifact,
         arms: &[Arm::Measured],
@@ -1812,6 +1921,7 @@ pub mod gating_rule {
     pub const ARTIFACT_LACKS_SELF_REPORT: Rule = Rule {
         id: "artifact-lacks-self-report",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the artifact gave no account of its macros",
         stage: Stage::Artifact,
         arms: &[Arm::Measured],
@@ -1825,6 +1935,7 @@ pub mod gating_rule {
     pub const ARTIFACT_UNWITNESSED: Rule = Rule {
         id: "artifact-lacks-run-witness",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the artifact does not carry this run's witness",
         stage: Stage::Probe,
         arms: &[],
@@ -1839,6 +1950,7 @@ pub mod gating_rule {
     pub const ARTIFACT_OTHER_COMPILER: Rule = Rule {
         id: "artifact-compiled-by-another-compiler",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the object's .comment names another compiler than the one the report names",
         stage: Stage::Probe,
         arms: &[],
@@ -1851,6 +1963,7 @@ pub mod gating_rule {
     pub const LEVEL_OFF_SCALE: Rule = Rule {
         id: "level-outside-check-scale",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's scale has no grade",
         stage: Stage::Level,
         arms: &[Arm::Measured],
@@ -1861,6 +1974,7 @@ pub mod gating_rule {
     pub const GUARD_KEPT_WITHOUT_THE_FLAG: Rule = Rule {
         id: "guard-kept-without-the-flag",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the probe's guard ran and this build cannot attribute its survival to the flag",
         stage: Stage::Detector,
         arms: &[Arm::Measured],
@@ -1878,6 +1992,7 @@ pub mod gating_rule {
     pub const UNOPTIMIZED_BUILD_CANNOT_SHOW: Rule = Rule {
         id: "unoptimized-build-cannot-show",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the measured build was not optimized",
         stage: Stage::Detector,
         arms: &[Arm::Measured],
@@ -1893,6 +2008,7 @@ pub mod gating_rule {
     pub const FORTIFY_BELOW_SUBOBJECT_LEVEL: Rule = Rule {
         id: "fortify-below-the-subobject-level",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the measured build's settled fortify level is below 2",
         stage: Stage::Detector,
         arms: &[Arm::Measured],
@@ -1907,6 +2023,7 @@ pub mod gating_rule {
     pub const CANARY_NOT_ASKED_FOR: Rule = Rule {
         id: "canary-not-asked-for",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the measured build's flags never asked for the warning the probe's canary needs",
         stage: Stage::Detector,
         arms: &[Arm::Measured],
@@ -1922,6 +2039,7 @@ pub mod gating_rule {
     pub const FRAME_REUSE_DID_NOT_HOLD: Rule = Rule {
         id: "frame-reuse-did-not-hold",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the probe's control did not read the dirt back",
         stage: Stage::Detector,
         arms: &[Arm::Measured],
@@ -1932,6 +2050,7 @@ pub mod gating_rule {
     pub const RUN_OUTPUT_UNREADABLE: Rule = Rule {
         id: "run-output-unreadable",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's capture cap or its read of the capture file",
         stage: Stage::Run,
         arms: &[Arm::Measured],
@@ -1942,6 +2061,7 @@ pub mod gating_rule {
     pub const RUN_DEADLINE_ELAPSED: Rule = Rule {
         id: "run-deadline-elapsed",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's deadline ended the run",
         stage: Stage::Run,
         arms: &[Arm::Measured],
@@ -1953,6 +2073,7 @@ pub mod gating_rule {
     pub const RUN_UNDER_EMULATION: Rule = Rule {
         id: "run-under-emulation",
         premise: InstrumentLimitation,
+        kind: Environment,
         statement: "the reading describes the emulator chard's run went through",
         stage: Stage::Run,
         arms: &[Arm::Measured],
@@ -1965,6 +2086,7 @@ pub mod gating_rule {
     pub const TARGET_CONTRADICTED: Rule = Rule {
         id: "target-arch-contradicted",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's premise, the architecture its arch gate read, is contradicted by \
                     the toolchain's own output",
         stage: Stage::Target,
@@ -1979,6 +2101,7 @@ pub mod gating_rule {
     pub const TARGET_ABI_CONTRADICTED: Rule = Rule {
         id: "target-abi-contradicted",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "chard's premise, the architecture its arch gate read, stands for a width \
                     and byte order that a witness of that architecture contradicts",
         stage: Stage::Target,
@@ -1993,6 +2116,7 @@ pub mod gating_rule {
     pub const MACRO_CONTRADICTED: Rule = Rule {
         id: "macro-contradicted-by-artifact",
         premise: InstrumentLimitation,
+        kind: Instrument,
         statement: "the preprocessor's account of the protection and the built thing's disagree",
         stage: Stage::Twin,
         arms: &[],
@@ -2009,6 +2133,7 @@ pub mod gating_rule {
     pub const STDLIB_LEAVES_NO_SYMBOL: Rule = Rule {
         id: "stdlib-leaves-no-handler-symbol",
         premise: ToolchainFact,
+        kind: Toolchain,
         statement: "the library's assertions fire in a run and leave no handler symbol in an \
                     optimized build",
         stage: Stage::Twin,
@@ -2125,6 +2250,7 @@ pub struct Gating {
 struct GatingOut<'a> {
     rule: gating_rule::Rule,
     premise: gating_rule::Premise,
+    kind: gating_rule::Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     arch: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2145,6 +2271,7 @@ impl Serialize for Gating {
         GatingOut {
             rule: *rule,
             premise: rule.premise,
+            kind: rule.kind,
             arch: arch.as_deref(),
             libc: libc.as_deref(),
             needs_vm: *needs_vm,
@@ -36190,7 +36317,11 @@ mod tests {
                 .map(String::as_str)
                 .collect();
             keys.sort_unstable();
-            assert_eq!(keys, ["needs_vm", "premise", "reason", "rule"], "{check}");
+            assert_eq!(
+                keys,
+                ["kind", "needs_vm", "premise", "reason", "rule"],
+                "{check}"
+            );
         }
         assert_eq!(reread_rules(&report), (Vec::new(), Vec::new()));
         assert!(
@@ -36482,6 +36613,7 @@ mod tests {
             let written = serde_json::to_value(&gating).expect("serializes");
             assert_eq!(written["rule"], rule.id);
             assert_eq!(written["premise"], rule.premise.as_str(), "{}", rule.id);
+            assert_eq!(written["kind"], rule.kind.as_str(), "{}", rule.id);
             assert_eq!(
                 gating_rule::Premise::from_name(rule.premise.as_str()),
                 Some(rule.premise)

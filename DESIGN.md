@@ -192,6 +192,54 @@ stack protector:
 
 Each check has a **polarity**: under `harden` presence is good, and under `weaken` it is bad.
 
+## What a withheld check is about
+
+Each gating rule and each cause a triple withholds under has a **kind**, published as
+`gating.kind` and `controls.withheld_kind`. A reader groups withheld cells by it. The kind
+decides no verdict: the rule's premise does. A check withheld by neither, such as a
+detector's own `indeterminate` over controls that discriminated, carries no kind.
+
+| kind | the reason is about |
+|---|---|
+| `target` | the check belongs to another architecture or has none on this one |
+| `artifact` | the artifact under measurement has no place for the observable |
+| `toolchain` | the compiler, the linker, the C or C++ library, or the measured system's own kernel does not offer it |
+| `environment` | where it was measured cannot show it: a container, a kernel the caller did not say is the system's own, a processor or machine without the feature, or an emulator |
+| `instrument` | chard could not read it |
+
+The schema lists the rules of each kind. Where a rule could sit in two:
+
+- `no-check-on-target` and `arch-outside-table` are `target`, though they publish
+  `indeterminate`: chard reads nothing on that architecture, and only a check written for it
+  would change that, not a measurement somewhere else.
+- `artifact-cannot-carry-observable` is `artifact`, its own kind, and not `target`: the
+  artifact is what the question is asked of, and one of another type has no place for the
+  observable on any architecture, whatever the toolchain did. An executable not linked as
+  PIE has none for `relative-relocs`, and a static link with no dynamic section none for
+  `relro`.
+- `kernel-lacks-shadow-stack` is `toolchain`: the rule fires only where `--execution` said
+  `host` or `vm`, since a container is withheld under `needs-vm` and an unsaid mode under
+  `execution-mode-assumed` first, so the kernel is the measured system's own.
+  `cpu-lacks-shadow-stack` and the machine rules are `environment`: the processor is the one
+  chard's run was handed, in a guest the hypervisor's.
+- `stdlib-lacks-observable` is `toolchain`, though it publishes `not-applicable`: the C++
+  library in use offers another mechanism, which another check reads.
+- `execution-mode-assumed` is `environment`, as `needs-vm` is: what is not known is whether
+  the run's kernel is the system's own, and `--execution` says.
+- `run-under-emulation` is `environment`: an emulator made the reading, and a native machine
+  would not.
+- `unhardened-state-unbuildable` and `loader-refuses-execstack` are `instrument`: the
+  toolchain or the loader took the triple's absent arm away, which leaves chard nothing to
+  compare, and says nothing about whether the protection is there.
+- `target-arch-contradicted` and `target-abi-contradicted` are `instrument`: chard's own
+  readings of the target disagree.
+- The rules on the measured build's own flags, such as `unoptimized-build-cannot-show` and
+  `canary-not-asked-for`, are `instrument`: the profile is what is measured, and the probe
+  cannot read the protection in that build.
+- Every cause of a withheld triple is `instrument`: the controls did not tell the flag from its
+  absence. Where a rule reads further, as `libc-declared` and `flag-unknown-to-driver` do, the
+  observation carries both kinds, and `gating.kind` is the one that decided.
+
 ## The driver as invoked
 
 A report measures a compiler as it was invoked, and `toolchain` records the invocation, each
@@ -243,8 +291,8 @@ architecture gate lets the four through:
 | `container` | `indeterminate` under `needs-vm` |
 | not given | `indeterminate` under `execution-mode-assumed` |
 
-Both are instrument withholdings, so they fail `--fail-on-missing`, and `--allow` excuses
-neither. A plain `chard measure` on a bare host therefore needs `--execution host`. A
+Both withhold the reading as `indeterminate`, so they fail `--fail-on-missing`, and `--allow`
+excuses neither. A plain `chard measure` on a bare host therefore needs `--execution host`. A
 kernel or machine without the feature is named by its own rule, such as
 `kernel-lacks-shadow-stack` or `machine-lacks-bti`. A run in a container uses its host's kernel,
 so its kernel-dependent readings belong to the host, not to the distribution in the container.

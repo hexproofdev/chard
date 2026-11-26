@@ -4126,7 +4126,7 @@ mod tests {
 
     #[test]
     fn the_target_limits_are_the_target_rules_of_the_instrument_class() {
-        use report::gating_rule::{ALL, Evidence, Premise, Stage};
+        use report::gating_rule::{ALL, Evidence, Kind, Premise, Stage};
         let class: Vec<&str> = ALL
             .iter()
             .filter(|r| {
@@ -4137,6 +4137,10 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(TARGET_LIMITS, class);
+        // The kind a report publishes for them says the same.
+        for rule in ALL.iter().filter(|r| TARGET_LIMITS.contains(&r.id)) {
+            assert_eq!(rule.kind, Kind::Target, "{}", rule.id);
+        }
     }
 
     #[test]
@@ -4167,7 +4171,7 @@ mod tests {
 
     #[test]
     fn the_machine_limits_are_the_machine_rules_of_the_instrument_class() {
-        use report::gating_rule::{ALL, Evidence, Premise};
+        use report::gating_rule::{ALL, Evidence, Kind, Premise};
         let class: Vec<&str> = ALL
             .iter()
             .filter(|r| {
@@ -4177,6 +4181,10 @@ mod tests {
             .collect();
         let listed: Vec<&str> = MACHINE_LIMITS.iter().map(|(rule, _)| *rule).collect();
         assert_eq!(listed, class);
+        // The kind a report publishes for them says the same.
+        for rule in ALL.iter().filter(|r| listed.contains(&r.id)) {
+            assert_eq!(rule.kind, Kind::Environment, "{}", rule.id);
+        }
     }
 
     #[test]
