@@ -1369,210 +1369,81 @@ fn a_matched_line_without_a_severity_word_is_unreadable() {
     assert_eq!(w.outcome, Outcome::Indeterminate, "{}", w.observed);
 }
 
-const NOT_ASKED: &str = "no recorded flag of the build asked for the canary warning";
 const SUPPRESSED: &str = "suppressed or redirected";
 const FAILED: &str = "the build failed without the diagnostic";
 
-/// The rows of [`a_silent_build_that_never_asked_for_the_canary_says_so`]: how the probe's
-/// canary fires, the build's exit status, its flags, and the sentence it must publish.
-const SILENCE_ROWS: &[(Canary, i32, &[&str], &str)] = &[
-    (Canary::AskedByFlags, 0, &[], NOT_ASKED),
-    (Canary::AskedByFlags, 0, &["-O2"], NOT_ASKED),
-    (Canary::AskedByFlags, 0, &["-O2", "-fhardened"], NOT_ASKED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-O2", "-Wextra", "-Wl,-z,now"],
-        NOT_ASKED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-W", "-Wpedantic", "-Wno-error"],
-        NOT_ASKED,
-    ),
-    (Canary::AskedByFlags, 0, &["-Wunused-parameter"], NOT_ASKED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Wunused-but-set-variable"],
-        NOT_ASKED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Wl,-Wall", "-Wa,--all-warnings"],
-        NOT_ASKED,
-    ),
-    (Canary::AskedByFlags, 0, &["-Werror=extra"], NOT_ASKED),
-    (Canary::AskedByFlags, 0, &["-O2", "-Wall"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-Wall", "-w"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Wall", "-Wno-unused-variable"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["-w"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-O2", "-fhardened", "-w"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["--no-warnings"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Wno-unused-variable"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["-Wno-all"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["--warn-no-unused"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-fdiagnostics-format=sarif-file"],
-        SUPPRESSED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-fdiagnostics-add-output=sarif"],
-        SUPPRESSED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-fdiagnostics-set-output=sarif"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["--all-warnings"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["--warn-all"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["--warn-unused-variable"],
-        SUPPRESSED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Wunused-variable=1"],
-        SUPPRESSED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Werror=unused-variable=1"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["-Wp,-Wall"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-Wp,-DX,-Wunused"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-Xclang", "-Wall"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-Xclang=-Wall"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-Xclang=-w"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-Xclang=-fno-builtin"],
-        NOT_ASKED,
-    ),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["-specs", "extra.specs"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["@flags.rsp"], SUPPRESSED),
-    (Canary::AskedByFlags, 0, &["-specs=extra.specs"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["--specs=extra.specs"],
-        SUPPRESSED,
-    ),
-    (Canary::AskedByFlags, 0, &["--config=extra.cfg"], SUPPRESSED),
-    (
-        Canary::AskedByFlags,
-        0,
-        &["--config", "extra.cfg"],
-        SUPPRESSED,
-    ),
-    (Canary::Pinned, 0, &[], SUPPRESSED),
-    (Canary::Pinned, 0, &["-O2", "-Wall"], SUPPRESSED),
-    (Canary::AskedByFlags, 1, &[], FAILED),
-    (Canary::AskedByFlags, 1, &["-Wall"], FAILED),
-    (Canary::Pinned, 1, &[], FAILED),
-];
-
+/// The probe pins its canary, so a build under `-O2` alone, as the `bare-optimized` cell's
+/// is, shows it: a silent build there reads the diagnostics taken away and names no rule, and
+/// one that shows the canary alone reads absent.
 #[test]
-fn a_silent_build_that_never_asked_for_the_canary_says_so() {
-    let argv = |flags: &[&str]| -> Vec<String> {
-        ["gcc"]
-            .iter()
-            .chain(flags)
-            .chain(&["-o", "hardened_downgrade", "hardened_downgrade.c"])
-            .map(|s| (*s).to_owned())
-            .collect()
-    };
-    let build = |exit_status: i32, flags: &[&str]| {
-        let mut b = diag_build(exit_status, "");
-        b.argv = argv(flags);
-        b
-    };
-    // Every enabler, in each spelling that carries it, keeps the other sentence.
-    for name in ["all", "unused", "unused-variable", "most", "everything"] {
-        for word in [
-            format!("-W{name}"),
-            format!("-Werror={name}"),
-            format!("--warn-{name}"),
-        ] {
-            let d = diag_silence(
-                &build(0, &[word.as_str()]),
-                String::new(),
-                "diagnostic",
-                Canary::AskedByFlags,
-            );
-            assert!(d.observed.contains(SUPPRESSED), "{word}: {}", d.observed);
-        }
-    }
-    for (canary, exit_status, flags, says) in SILENCE_ROWS {
-        let b = build(*exit_status, flags);
-        let d = diag_silence(&b, "exit=0 stderr=\"\"".to_owned(), "diagnostic", *canary);
-        assert_eq!(d.outcome, Outcome::Indeterminate, "{canary:?} {flags:?}");
-        for sentence in [NOT_ASKED, SUPPRESSED, FAILED] {
-            assert_eq!(
-                d.observed.contains(sentence),
-                sentence == *says,
-                "{canary:?} exit {exit_status} {flags:?}: {}",
-                d.observed
-            );
-        }
-        assert_eq!(
-            d.rule.map(|r| r.rule().id),
-            (*says == NOT_ASKED).then_some(gating_rule::CANARY_NOT_ASKED_FOR.id),
-            "{canary:?} exit {exit_status} {flags:?}: the rule named"
-        );
-    }
-
-    // And through the detector, as the bare and bare-optimized cells read it.
+fn a_hardened_downgrade_build_reads_its_pinned_canary() {
     let macros = BTreeMap::new();
-    for (flags, says) in [
-        (&["-O2"][..], NOT_ASKED),
-        (&["-O2", "-Wall"][..], SUPPRESSED),
-    ] {
-        let b = build(0, flags);
-        let d = detect_hardened_warning(&Evidence {
+    let read = |exit_status: i32, stderr: &str| {
+        let mut b = diag_build(exit_status, stderr);
+        b.argv = [
+            "gcc",
+            "-O2",
+            "-o",
+            "hardened_downgrade",
+            "hardened_downgrade.c",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        detect_hardened_warning(&Evidence {
             macros: &macros,
             elf: None,
             build: Some(&b),
             run: None,
             workdir: None,
-        });
-        assert_eq!(d.outcome, Outcome::Indeterminate, "{flags:?}");
-        assert!(d.observed.contains(says), "{flags:?}: {}", d.observed);
+        })
+    };
+    for (exit_status, says) in [(0, SUPPRESSED), (1, FAILED)] {
+        let d = read(exit_status, "");
+        assert_eq!(d.outcome, Outcome::Indeterminate, "exit {exit_status}");
+        assert!(
+            d.observed.contains(says),
+            "exit {exit_status}: {}",
+            d.observed
+        );
+        assert!(d.rule.is_none(), "exit {exit_status}: a rule was named");
     }
+    let d = read(
+        0,
+        "hardened_downgrade.c:12:9: warning: unused variable \u{2018}chard_canary_unused\u{2019} \
+         [-Wunused-variable]\n",
+    );
+    assert_eq!(d.outcome, Outcome::Absent, "{}", d.observed);
+}
+
+/// gcc 16.2.1's stderr under `-O2 -fhardened -fno-stack-protector -fdiagnostics-color=always`,
+/// byte for byte: each quoted option is coloured, so the downgrade's closing quote follows an
+/// escape sequence. It reads present; the canary's line alone, coloured too, reads absent.
+#[test]
+fn a_coloured_downgrade_is_read_as_the_downgrade() {
+    const DOWNGRADE: &str = "\u{1b}[01m\u{1b}[Kcc1:\u{1b}[m\u{1b}[K \u{1b}[01;35m\u{1b}[Kwarning: \
+        \u{1b}[m\u{1b}[K\u{2018}\u{1b}[01m\u{1b}[K-fstack-protector-strong\u{1b}[m\u{1b}[K\u{2019} \
+        is not enabled by \u{2018}\u{1b}[01m\u{1b}[K-fhardened\u{1b}[m\u{1b}[K\u{2019} because it \
+        was specified on the command line [\u{1b}[01;35m\u{1b}[K-Whardened\u{1b}[m\u{1b}[K]\n";
+    const CANARY: &str = "\u{1b}[01m\u{1b}[Khd.c:11:9:\u{1b}[m\u{1b}[K \u{1b}[01;35m\u{1b}[Kwarning: \
+        \u{1b}[m\u{1b}[Kunused variable \u{2018}\u{1b}[01m\u{1b}[Kchard_canary_unused\u{1b}[m\u{1b}[K\
+        \u{2019} [\u{1b}[01;35m\u{1b}[K-Wunused-variable\u{1b}[m\u{1b}[K]\n";
+    let macros = BTreeMap::new();
+    let read = |stderr: &str| {
+        let b = diag_build(0, stderr);
+        detect_hardened_warning(&Evidence {
+            macros: &macros,
+            elf: None,
+            build: Some(&b),
+            run: None,
+            workdir: None,
+        })
+    };
+    let d = read(&format!("{DOWNGRADE}{CANARY}"));
+    assert_eq!(d.outcome, Outcome::Present, "{}", d.observed);
+    assert_eq!(d.level.as_deref(), Some("warning"), "{}", d.observed);
+    let d = read(CANARY);
+    assert_eq!(d.outcome, Outcome::Absent, "{}", d.observed);
+    assert_eq!(without_escapes("a\u{1b}b\u{1b}[01;35mc"), "a\u{1b}bc");
 }
 
 /// Ubuntu 26.04 gcc 15.2.0 defines `_FORTIFY_SOURCE` itself, so `-fhardened` downgrades it in

@@ -197,8 +197,8 @@ pub const C_LIBRARY_PREFIX: &str = "libc.";
 
 /// The `DT_NEEDED` prefix of the library the `as-needed` probe links and never calls,
 /// derived from the probe's one `-l` argument, so the argument and the prefix cannot
-/// disagree (`probe::AS_NEEDED_LINK_ARG` says why that matters). `None` when the probe does
-/// not pass exactly one `-l` argument.
+/// disagree: a prefix that names no library the link records would read every link as having
+/// dropped it. `None` when the probe does not pass exactly one `-l` argument.
 fn as_needed_soname_prefix() -> Option<String> {
     let libs: Vec<&str> = probe::CORPUS
         .iter()
@@ -212,9 +212,9 @@ fn as_needed_soname_prefix() -> Option<String> {
     }
 }
 
-/// The whole `DT_NEEDED` list is in the sentence, because the interesting failure is a libc
-/// that merged libm into itself: the entry is then absent from both arms, the controls
-/// agree, and a reader needs to see why the check went `probe-invalid`.
+/// The whole `DT_NEEDED` list is in the sentence, because the interesting failure is an entry
+/// absent from both arms: the controls agree, and a reader needs to see why the check went
+/// `probe-invalid`.
 static AS_NEEDED: LazyLock<Predicate> = LazyLock::new(|| Predicate {
     tables: vec![
         ElfTable::Header,

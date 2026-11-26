@@ -3,6 +3,8 @@
 /*Probe for `-Whardened`: does this toolchain report an option that `-fhardened` wanted to enable
  *and could not? */
 
+#pragma GCC diagnostic warning "-Wunused-variable"
+
 int main(void)
 {
     /* The canary: an unused local that must draw a warning if diagnostics are

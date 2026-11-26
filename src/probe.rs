@@ -408,13 +408,27 @@ pub struct ArchControl {
 }
 
 /// Every per-architecture positive control. See [`ArchControl`].
-pub const ARCH_CONTROLS: &[ArchControl] = &[ArchControl {
-    check: "textrel-absent",
-    // No code model: `-m32` has no `-mcmodel=large` to give, and none is needed, since
-    // i386's absolute relocation (`R_386_32`) is what a non-PIC reference already emits.
-    arch: "x86",
-    positive: &["-fno-pic", "-Wl,-z,notext"],
-}];
+pub const ARCH_CONTROLS: &[ArchControl] = &[
+    ArchControl {
+        check: "textrel-absent",
+        // No code model: `-m32` has no `-mcmodel=large` to give, and none is needed, since
+        // i386's absolute relocation (`R_386_32`) is what a non-PIC reference already emits.
+        arch: "x86",
+        positive: &["-fno-pic", "-Wl,-z,notext", TEXTREL_WORD_ROOT],
+    },
+    ArchControl {
+        check: "textrel-absent",
+        // No code model: clang's large model addresses through MOVW relocations, which
+        // ld.bfd and lld refuse in a shared object. The positive input's word
+        // (probes/textrel_word.c) takes the text relocation on its own.
+        arch: "aarch64",
+        positive: &["-Wl,-z,notext", TEXTREL_WORD_ROOT],
+    },
+];
+
+/// The root that keeps `textrel-absent`'s positive input in its link, in every one of the
+/// check's positive lists.
+const TEXTREL_WORD_ROOT: &str = "-Wl,-u,chard_textrel_word";
 
 /// A source the positive arm of one check links after the probe's own, and that no other
 /// build is handed: not the measured build, not the clean build, not the negative or regime
@@ -429,11 +443,18 @@ pub struct PositiveInput {
 }
 
 /// Every positive arm's own input. See [`PositiveInput`].
-pub const POSITIVE_INPUTS: &[PositiveInput] = &[PositiveInput {
-    check: "rwx-segment-absent",
-    source_name: "rwx_segment.c",
-    source: include_str!("../probes/rwx_segment.c"),
-}];
+pub const POSITIVE_INPUTS: &[PositiveInput] = &[
+    PositiveInput {
+        check: "rwx-segment-absent",
+        source_name: "rwx_segment.c",
+        source: include_str!("../probes/rwx_segment.c"),
+    },
+    PositiveInput {
+        check: "textrel-absent",
+        source_name: "textrel_word.c",
+        source: include_str!("../probes/textrel_word.c"),
+    },
+];
 
 /// A defect class a flag bears on.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -1199,7 +1220,7 @@ impl Check {
     }
 
     /// The inputs the positive arm links after the probe's source: its [`PositiveInput`] rows,
-    /// none for every check but one.
+    /// none for every check but two.
     #[must_use]
     pub fn positive_inputs(&self) -> Vec<&'static PositiveInput> {
         POSITIVE_INPUTS
@@ -1529,8 +1550,10 @@ pub(crate) fn without_c_comments(source: &str) -> String {
     out
 }
 
-/// The library the `as-needed` probe links and never calls.
-const AS_NEEDED_LINK_ARG: &str = "-lm";
+/// The library the `as-needed` probe links and never calls: one the probe builds, since a
+/// system library may be part of the C library (musl's libm is), and then neither arm has
+/// an entry to drop.
+const AS_NEEDED_LINK_ARG: &str = "-lchard_unused";
 
 /// The spelling every fortify negative control carries to reach a genuine off.
 const FORTIFY_OFF: &str = "-D_FORTIFY_SOURCE=0";
@@ -2344,12 +2367,8 @@ pub const CORPUS: &[Probe] = &[
             observable: "a diagnostic that `-fhardened` did not enable `-fstack-protector-strong`",
             levels: DIAG_SEVERITY,
             confidence: Confidence::High,
-            // `-Wall` in both arms so the probe's canary can fire: an unused local is
-            // only diagnosed under -Wunused-variable, and without it a silent negative
-            // arm reads `indeterminate` and takes the check to probe-invalid on a
-            // toolchain that is behaving correctly.
-            positive: &["-O2", "-Wall", "-fhardened", "-fno-stack-protector"],
-            negative: &["-O2", "-Wall", "-fhardened"],
+            positive: &["-O2", "-fhardened", "-fno-stack-protector"],
+            negative: &["-O2", "-fhardened"],
             defects: &[],
             observes: Observes::Protection,
             corroborates: None,
@@ -2384,7 +2403,12 @@ pub const CORPUS: &[Probe] = &[
         // `compile::build` places these after the source, which is what makes
         // `--as-needed` measurable at all (the probe source says why).
         link_libs: &[AS_NEEDED_LINK_ARG],
-        aux_libs: &[],
+        aux_libs: &[AuxLib {
+            stem: "chard_unused",
+            source_name: "link_unused_library_lib.c",
+            source: include_str!("../probes/link_unused_library_lib.c"),
+            link_libs: &[],
+        }],
         run_environment: &[],
         checks: &[Check {
             id: "as-needed",
@@ -2532,7 +2556,12 @@ pub const CORPUS: &[Probe] = &[
                 levels: TEXTREL_WORD,
                 confidence: Confidence::High,
                 // Injects the adverse finding, as `rpath-absent` does.
-                positive: &["-fno-pic", "-mcmodel=large", "-Wl,-z,notext"],
+                positive: &[
+                    "-fno-pic",
+                    "-mcmodel=large",
+                    "-Wl,-z,notext",
+                    TEXTREL_WORD_ROOT,
+                ],
                 negative: &[],
                 defects: &["stack-code-execution"],
                 observes: Observes::Protection,
@@ -6099,13 +6128,6 @@ pub(crate) mod tests {
     /// `-Wall` and survives `-Werror` as a warning.
     const CANARY_PRAGMA: &str = "#pragma GCC diagnostic warning \"-Wunused-variable\"";
 
-    /// Compiler-diag probes whose canary fires without [`CANARY_PRAGMA`], and why.
-    const CANARY_WITHOUT_PRAGMA: &[(&str, &str)] = &[(
-        "hardened-downgrade",
-        "both control arms pass -Wall, which turns -Wunused-variable on, as the probe's \
-         comment argues",
-    )];
-
     /// The preprocessor directive a line of code (comments and literals blanked) opens, as
     /// its word (`pragma`, `if`, `define`), allowing the spaces C allows around the `#`.
     fn directive(code_line: &str) -> Option<&str> {
@@ -6164,7 +6186,7 @@ pub(crate) mod tests {
     }
 
     /// Why `source` cannot carry a working canary, one line per fault; empty when it can.
-    fn canary_faults(name: &str, source: &str, pragma_exempt: bool) -> Vec<String> {
+    fn canary_faults(name: &str, source: &str) -> Vec<String> {
         let code = c_code_only(name, source);
         let mut faults = Vec::new();
         let uses = code.matches(DIAG_CANARY).count();
@@ -6227,33 +6249,30 @@ pub(crate) mod tests {
                 );
             }
         }
-        if !pragma_exempt {
-            let pinned_at = pragmas
-                .iter()
-                .find(|(_, raw)| *raw == CANARY_PRAGMA)
-                .map(|(n, _)| *n);
-            match (pinned_at, declared_at) {
-                (Some(p), Some(d)) if p < d => {}
-                (Some(_), Some(_)) => faults.push("the pin follows the declaration".to_owned()),
-                (None, _) => faults.push(format!("no `{CANARY_PRAGMA}` line pins the canary")),
-                (Some(_), None) => {}
-            }
-            if pinned_at
-                .and_then(|p| depth.get(p))
-                .is_some_and(|(c, _)| *c > 0)
-            {
-                faults.push(
-                    "the pin sits inside a preprocessor conditional, which can compile it out"
-                        .to_owned(),
-                );
-            }
+        let pinned_at = pragmas
+            .iter()
+            .find(|(_, raw)| *raw == CANARY_PRAGMA)
+            .map(|(n, _)| *n);
+        match (pinned_at, declared_at) {
+            (Some(p), Some(d)) if p < d => {}
+            (Some(_), Some(_)) => faults.push("the pin follows the declaration".to_owned()),
+            (None, _) => faults.push(format!("no `{CANARY_PRAGMA}` line pins the canary")),
+            (Some(_), None) => {}
+        }
+        if pinned_at
+            .and_then(|p| depth.get(p))
+            .is_some_and(|(c, _)| *c > 0)
+        {
+            faults.push(
+                "the pin sits inside a preprocessor conditional, which can compile it out"
+                    .to_owned(),
+            );
         }
         faults
     }
 
     #[test]
     fn every_compiler_diag_probe_carries_the_canary() {
-        let exempt: BTreeSet<&str> = CANARY_WITHOUT_PRAGMA.iter().map(|(id, _)| *id).collect();
         let mut held = 0usize;
         let mut problems = Vec::new();
         for probe in CORPUS {
@@ -6263,9 +6282,7 @@ pub(crate) mod tests {
                 .any(|c| c.channel() == Channel::CompilerDiag)
             {
                 held += 1;
-                for fault in
-                    canary_faults(probe.source_name, probe.source, exempt.contains(probe.id))
-                {
+                for fault in canary_faults(probe.source_name, probe.source) {
                     problems.push(format!("{}: {fault}", probe.id));
                 }
             } else if c_code_only(probe.source_name, probe.source).contains(DIAG_CANARY) {
@@ -6274,26 +6291,6 @@ pub(crate) mod tests {
                      holds it",
                     probe.id
                 ));
-            }
-        }
-        for id in &exempt {
-            let probe = CORPUS
-                .iter()
-                .find(|p| p.id == *id)
-                .unwrap_or_else(|| panic!("{id} is exempted from the pin and is not a probe"));
-            for check in probe.checks {
-                for control in [check.positive, check.negative] {
-                    assert!(
-                        control.contains(&"-Wall")
-                            && !control.contains(&"-w")
-                            && !control.contains(&"-Wno-unused-variable")
-                            && !control.contains(&"-Wno-unused")
-                            && !control.contains(&"-Wno-all"),
-                        "{id} is exempted from the pin because its controls pass -Wall and \
-                         nothing that takes -Wunused-variable back, and {}'s {control:?} do not",
-                        check.id
-                    );
-                }
             }
         }
         let header = c_code_only(SELFREPORT_HEADER_NAME, SELFREPORT_HEADER);
@@ -6319,72 +6316,8 @@ pub(crate) mod tests {
             "no compiler-diag probe, so this test holds over nothing"
         );
         eprintln!(
-            "canary: {held} compiler-diag probes of {} in the corpus, {} without the pin",
-            CORPUS.len(),
-            exempt.len()
-        );
-    }
-
-    #[test]
-    fn a_silent_build_is_read_against_its_flags_exactly_where_the_canary_is_not_pinned() {
-        let exempt: BTreeSet<&str> = CANARY_WITHOUT_PRAGMA.iter().map(|(id, _)| *id).collect();
-        let silent = BuildRecord {
-            argv: ["cc", "-O2", "-o", "probe", "probe.c"]
-                .map(str::to_owned)
-                .to_vec(),
-            dropped_flags: Vec::new(),
-            exit_status: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            duration_ms: 0,
-            artifact_sha256: None,
-            stdout_sha256: None,
-            stdout_unterminated: false,
-        };
-        let macros = BTreeMap::new();
-        let ev = Evidence {
-            macros: &macros,
-            elf: None,
-            build: Some(&silent),
-            run: None,
-            workdir: None,
-        };
-        let mut unpinned = BTreeSet::new();
-        let mut pinned = 0usize;
-        let mut problems = Vec::new();
-        for probe in CORPUS {
-            for check in probe.checks {
-                let Decoder::CompilerDiag { detect, .. } = &check.decoder else {
-                    continue;
-                };
-                let d = (detect.detect)(&ev);
-                let says = d
-                    .observed
-                    .contains("no recorded flag of the build asked for the canary warning");
-                if exempt.contains(probe.id) {
-                    unpinned.insert(probe.id);
-                    if !says {
-                        problems.push(format!(
-                            "{} (no pin): {} does not read the flags: {}",
-                            check.id, detect.name, d.observed
-                        ));
-                    }
-                } else {
-                    pinned += 1;
-                    if says {
-                        problems.push(format!(
-                            "{} (pinned): {} reads the flags: {}",
-                            check.id, detect.name, d.observed
-                        ));
-                    }
-                }
-            }
-        }
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
-        assert!(
-            unpinned == exempt && pinned > 0,
-            "every exempt probe has a compiler-diag check that was read ({unpinned:?} of \
-             {exempt:?}), and {pinned} pinned checks were read"
+            "canary: {held} compiler-diag probes of {} in the corpus",
+            CORPUS.len()
         );
     }
 
@@ -6399,7 +6332,7 @@ pub(crate) mod tests {
         let commented =
             body("    /* chard_canary_unused is the canary */\n    int chard_canary_unused = 0;");
         for working in [&good, &commented] {
-            assert_eq!(canary_faults("ok.c", working, false), Vec::<String>::new());
+            assert_eq!(canary_faults("ok.c", working), Vec::<String>::new());
         }
         let silenced = [
             (
@@ -6486,7 +6419,7 @@ pub(crate) mod tests {
         ];
         for (shape, source) in &silenced {
             assert!(
-                !canary_faults(shape, source, false).is_empty(),
+                !canary_faults(shape, source).is_empty(),
                 "the `{shape}` shape silences the canary and the test accepted it:\n{source}"
             );
         }

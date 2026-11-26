@@ -58,6 +58,8 @@ const DIAGS: &[Diag] = &[
         gcc: &[
             "comparison of integer expressions of different signedness: {q}int{Q} and \
              {q}unsigned int{Q}",
+            // gcc 7 and earlier.
+            "comparison between signed and unsigned integer expressions",
         ],
         clang: &["comparison of integers of different signs: {q}int{Q} and {q}unsigned int{Q}"],
     },
@@ -82,7 +84,11 @@ const DIAGS: &[Diag] = &[
         id: "conversion-warns-on-narrowing",
         reads: Reads::Presence,
         option: "conversion",
-        gcc: &["conversion from {q}int{Q} to {q}char{Q} may change value"],
+        gcc: &[
+            "conversion from {q}int{Q} to {q}char{Q} may change value",
+            // gcc 7 and earlier.
+            "conversion to {q}char{Q} from {q}int{Q} may alter its value",
+        ],
         clang: &["implicit conversion loses integer precision: {q}volatile int{Q} to {q}char{Q}"],
     },
     Diag {

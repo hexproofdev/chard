@@ -1993,11 +1993,11 @@ pub fn run_check(
         if check.channel() == Channel::Macro {
             facts.record(dump_fact(bare));
         }
-        // A driver that does not know the output kind's own word, where no word of the
+        // A toolchain that does not know a word chard itself adds, where no word of the
         // profile was refused: the probe could not be built on this driver, which is chard's
         // limit, not the profile's, and is withheld as `pie`'s triple withholds there.
         if withheld.refusal.is_none()
-            && let Some(line) = output_kind_rejection(probe, bare)
+            && let Some(reason) = unbuildable_by_chards_words(probe, check, bare)
         {
             observation.verdict = report::gating_rule::UNMEASURED.verdict();
             observation.gating = Some(report::Gating {
@@ -2005,12 +2005,7 @@ pub fn run_check(
                 arch: None,
                 libc: None,
                 needs_vm: check.gate.needs_vm,
-                reason: format!(
-                    "{} is measured on an executable linked -no-pie, and this driver does not \
-                     know -no-pie, so no build of the probe could be made. The driver said: \
-                     {line}",
-                    check.flag
-                ),
+                reason,
             });
         }
         observation.build_rejection = withheld.refusal.map(|refusal| refusal.sentence);
@@ -3852,6 +3847,48 @@ fn output_kind_rejection(probe: &Probe, measured: &Variant) -> Option<String> {
         .filter(|line| !rejection_is_a_refusal(line))
 }
 
+/// The flags of [`SCAFFOLDING_FLAGS`] that only chard's own libraries carry: GNU ld's words for
+/// naming a library and following a chain of them. A profile may carry `-shared` or `-fPIC`
+/// itself, and a driver refusing those is the profile's failure, not chard's.
+const CHAIN_LINK_FLAGS: [&str; 2] = ["-soname", "-rpath-link"];
+
+/// The line a failed measured build stopped on saying the toolchain does not know a flag of
+/// [`CHAIN_LINK_FLAGS`], which build the probe's own shared libraries and link against them,
+/// as Apple's ld answers. Every arm builds those libraries with the same flags, so none can be
+/// built: the probe is unmeasured on this toolchain. A warning or a note naming one of them
+/// beside another failure is not read.
+fn chain_rejection(probe: &Probe, measured: &Variant) -> Option<String> {
+    if probe.aux_libs.is_empty() {
+        return None;
+    }
+    let build = measured.build.as_ref().filter(|b| !b.succeeded())?;
+    let supplied: BTreeSet<&str> = CHAIN_LINK_FLAGS.into_iter().collect();
+    flag_rejection(build, &supplied, Lines::Refusals).map(|(rejected, tool, line)| {
+        format!("{tool} does not know {}: {line}", rejected.join(" "))
+    })
+}
+
+/// Why no build of the probe could be made, where a failed measured build says the toolchain
+/// does not know a word chard adds itself, for the output kind ([`output_kind_rejection`]) or
+/// for the probe's own libraries ([`chain_rejection`]).
+fn unbuildable_by_chards_words(probe: &Probe, check: &Check, measured: &Variant) -> Option<String> {
+    if let Some(line) = output_kind_rejection(probe, measured) {
+        return Some(format!(
+            "{} is measured on an executable linked -no-pie, and this driver does not know \
+             -no-pie, so no build of the probe could be made. The driver said: {line}",
+            check.flag
+        ));
+    }
+    chain_rejection(probe, measured).map(|line| {
+        format!(
+            "{} is measured through a shared library chard builds beside the probe, and this \
+             toolchain does not know the flags that build it, so no build of the probe could \
+             be made. The toolchain said: {line}",
+            check.flag
+        )
+    })
+}
+
 /// The gating a compiler's own "I do not know that flag" may substitute for a `probe-invalid`.
 fn unknown_flag_limitation(
     verdict: Verdict,
@@ -3942,7 +3979,8 @@ fn aux_build_failed(record: &compile::BuildRecord) -> bool {
 }
 
 /// The flags `build_aux_libs` supplies itself, which `scaffolding-unbuildable` recognises
-/// the linker refusing.
+/// the linker refusing in the positive arm. `chain_rejection` reads `CHAIN_LINK_FLAGS` of them
+/// in the measured build.
 pub const SCAFFOLDING_FLAGS: &[&str] = &["-soname", "-rpath-link", "-shared", "-fPIC"];
 
 /// The `-z` keywords a flag list supplies to the linker.
@@ -10104,7 +10142,7 @@ mod tests {
         }
 
         // Never for a probe with no scaffolding, whose chain was never built.
-        let plain = probe_named("link-unused-library");
+        let plain = probe_named("shared-object-defaults");
         assert!(
             plain.aux_libs.is_empty(),
             "this assertion needs a probe with no aux libraries"
@@ -11773,7 +11811,7 @@ mod tests {
             "the gate, before the row"
         );
         let mut kept = unmarked.clone();
-        kept.needed = vec!["libm.so.6".to_owned(), "libc.so.6".to_owned()];
+        kept.needed = vec!["libchard_unused.so".to_owned(), "libc.so.6".to_owned()];
         let (reading, settled) = settled_over(&kept);
         assert_eq!(reading.outcome, probe::Outcome::Absent);
         assert!(
@@ -11914,7 +11952,7 @@ mod tests {
     fn the_link_mode_gate_reaches_the_checks_whose_reading_rested_on_the_classification() {
         let unmarked = fixture_facts("elf64-le-x86_64-static-pie-unmarked");
         let mut kept = unmarked.clone();
-        kept.needed = vec!["libm.so.6".to_owned(), "libc.so.6".to_owned()];
+        kept.needed = vec!["libchard_unused.so".to_owned(), "libc.so.6".to_owned()];
         let corpus: usize = probe::CORPUS.iter().map(|p| p.checks.len()).sum();
         // `relro-no-pie` whatever it read: its question is a non-PIE executable
         // (`report::link_kind_limitation`), and this artifact classifies as a shared object.
@@ -11951,7 +11989,7 @@ mod tests {
         let negative = Detection {
             outcome: probe::Outcome::Absent,
             level: None,
-            observed: "needed=[\"libm.so.6\",\"libc.so.6\"]".to_owned(),
+            observed: "needed=[\"libchard_unused.so\",\"libc.so.6\"]".to_owned(),
             rule: None,
         };
         let read = |facts: &elf::ElfFacts| {
@@ -12007,7 +12045,7 @@ mod tests {
         let negative = Detection {
             outcome: probe::Outcome::Absent,
             level: None,
-            observed: "needed=[\"libm.so.6\",\"libc.so.6\"]".to_owned(),
+            observed: "needed=[\"libchard_unused.so\",\"libc.so.6\"]".to_owned(),
             rule: None,
         };
         let read = |facts: &elf::ElfFacts| {
@@ -12044,7 +12082,7 @@ mod tests {
         assert_eq!(settled.verdict, Verdict::On);
         assert!(settled.gating.is_none(), "{:?}", settled.gating);
         let mut recorded = dynamic.clone();
-        recorded.needed.push("libm.so.6".to_owned());
+        recorded.needed.push("libchard_unused.so".to_owned());
         let reading = read(&recorded);
         assert_eq!(reading.outcome, probe::Outcome::Absent);
         let (verdict, _) = report::decide(
@@ -12076,7 +12114,7 @@ mod tests {
         let negative = Detection {
             outcome: probe::Outcome::Absent,
             level: None,
-            observed: "needed=[\"libm.so.6\",\"libc.so.6\"]".to_owned(),
+            observed: "needed=[\"libchard_unused.so\",\"libc.so.6\"]".to_owned(),
             rule: None,
         };
         let read = |facts: &elf::ElfFacts| {
@@ -12096,7 +12134,7 @@ mod tests {
             )
         };
         let mut no_interp = elf_with_report("");
-        no_interp.needed = vec!["libm.so.6".to_owned(), "libc.so.6".to_owned()];
+        no_interp.needed = vec!["libchard_unused.so".to_owned(), "libc.so.6".to_owned()];
         no_interp.elf_type = "ET_DYN".to_owned();
         no_interp.has_interp = false;
         no_interp.dt_debug = true;
@@ -12823,7 +12861,8 @@ mod tests {
         assert_eq!(
             detectors, 5,
             "the detector rules: guard-kept-without-the-flag, unoptimized-build-cannot-show, \
-             fortify-below-the-subobject-level, canary-not-asked-for and frame-reuse-did-not-hold"
+             fortify-below-the-subobject-level, frame-reuse-did-not-hold, and \
+             canary-not-asked-for, which no detector names now and a 0.2.0 report still carries"
         );
         assert_eq!(
             refused,

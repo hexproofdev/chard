@@ -1032,7 +1032,9 @@ const INERT_FORMS: &[InertForm] = &[
         check: "hardened-downgrade-warned",
         probe: "hardened-downgrade",
         flags: "-Whardened",
-        expected: &["indeterminate", "probe-invalid", "unsupported"],
+        // `off` where the pinned canary shows the build reported diagnostics and the
+        // downgrade was not among them; `unsupported` on a compiler without -fhardened.
+        expected: &["off", "indeterminate", "probe-invalid", "unsupported"],
         applies: Applies::Always,
         inert_because: "the check's own notes: a profile that never passes -fhardened has \
                         nothing for -Whardened to report",

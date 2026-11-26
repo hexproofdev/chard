@@ -1883,12 +1883,12 @@ pub mod gating_rule {
         arms: &[Arm::Measured],
         evidence: Evidence::DetectorWithholding,
     };
-    /// A compiler-diagnostic probe whose canary is not pinned in its source
-    /// (`hardened-downgrade-warned`, whose controls pass `-Wall`) built silently, and the
-    /// measured build's recorded flags carry nothing that enables `-Wunused-variable` or takes
-    /// diagnostics away: the canary was never asked for, so the observable's silence cannot be
-    /// read as absence. The control arms ask for it, so the triple discriminates. The detector
-    /// names the rule in its reading.
+    /// A compiler-diagnostic probe whose canary is not pinned in its source built silently,
+    /// and the measured build's recorded flags carry nothing that enables `-Wunused-variable`:
+    /// the canary was never asked for, so the observable's silence cannot be read as absence.
+    /// chard 0.2.0 named it on `hardened-downgrade-warned`. Every compiler-diag probe now pins
+    /// its canary and no detector names the rule; it stays so a report that carries it still
+    /// reads.
     pub const CANARY_NOT_ASKED_FOR: Rule = Rule {
         id: "canary-not-asked-for",
         premise: InstrumentLimitation,
@@ -36469,8 +36469,8 @@ mod tests {
             &["libc.musl-x86_64.so.1"],
             &["libc.so.7"],
             &["libc.so.100.3"],
-            &["libm.so.6", "libc.so.6"],
-            &["libm.so.6"],
+            &["libchard_unused.so", "libc.so.6"],
+            &["libchard_unused.so"],
             &["libz.so.1"],
             &["libcap.so.2"],
             &["libcrypt.so.1"],
@@ -36509,7 +36509,7 @@ mod tests {
                             let row = holds("as-needed", &elf);
                             let runnable = elf_type != "ET_CORE";
                             let c_library = needed.iter().any(|n| n.starts_with("libc."));
-                            let unused = needed.iter().any(|n| n.starts_with("libm."));
+                            let unused = needed.iter().any(|n| n.starts_with("libchard_unused."));
                             let marked = statically == Some(true);
                             let what = format!(
                                 "{elf_type} dynamic={has_dynamic} needed={needed:?} shared={shared:?} static_pie={static_pie:?}"
@@ -36639,7 +36639,7 @@ mod tests {
         assert!(
             holds(
                 "as-needed",
-                &listing(Some(true), &["libc.so.6", "libm.so.6"])
+                &listing(Some(true), &["libc.so.6", "libchard_unused.so"])
             ),
             "a static-PIE classification with a list keeps its list"
         );

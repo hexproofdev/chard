@@ -1443,9 +1443,9 @@ mod elf_static {
     /// reaches the clause with them; [`an_unwind_table_alone_is_no_landing_pad_table`] holds
     /// `.ARM.extab` alone to `absent`, which a prefix widened to `.ARM.extab` fails.
     const LIST_ITEMS: &[&str] = &[
-        "libm.so.6",
+        "libchard_unused.so",
         "libc.so.6",
-        "libm",
+        "libchard_unused",
         "/opt/lib",
         "",
         ".rel.ARM.extab",
@@ -2343,6 +2343,12 @@ mod elf_static {
                         two,
                     ]
                 }
+                // The C library beside the library the `as-needed` probe builds, as a link
+                // that keeps it records them: no fixture was linked against that library.
+                ElfField::Needed => std::iter::once(Vec::new())
+                    .chain(LIST_ITEMS.iter().map(|item| vec![*item]))
+                    .chain(std::iter::once(vec!["libc.so.6", "libchard_unused.so"]))
+                    .collect(),
                 _ => std::iter::once(Vec::new())
                     .chain(LIST_ITEMS.iter().map(|item| vec![*item]))
                     .collect(),
@@ -2979,7 +2985,7 @@ mod elf_static {
             assert_eq!(read(pie), withheld("no-loader-output"), "{name}");
         }
         let mut forged_static = static_exec.clone();
-        forged_static.needed.push("libm.so.6".to_owned());
+        forged_static.needed.push("libchard_unused.so".to_owned());
         assert_eq!(read(&forged_static), withheld("no-dynamic"));
         let mut interp_alone = of("elf64-le-x86_64-exec-relro-lazy.elf").clone();
         interp_alone.has_dynamic = false;
@@ -3026,23 +3032,28 @@ mod elf_static {
             (predicate::OTHERWISE.to_owned(), probe::Outcome::Present)
         );
         let mut recorded = dynamic.clone();
-        recorded.needed.push("libm.so.6".to_owned());
+        recorded.needed.push("libchard_unused.so".to_owned());
         assert_eq!(
             read(&recorded),
             ("recorded".to_owned(), probe::Outcome::Absent)
         );
-        let no_interp = of("elf64-le-x86_64-pie-no-interp-needed.elf");
+        // The fixture's second entry names libm, the probe's library before it built its own:
+        // it is renamed to the one the probe links now.
+        let mut no_interp = of("elf64-le-x86_64-pie-no-interp-needed.elf").clone();
         assert!(
             !no_interp.has_interp
                 && no_interp.statically_linked == Some(true)
                 && no_interp.needed == ["libc.so.6", "libm.so.6"]
         );
+        no_interp.needed[1] = "libchard_unused.so".to_owned();
         assert_eq!(
-            read(no_interp),
+            read(&no_interp),
             ("recorded".to_owned(), probe::Outcome::Absent)
         );
         let mut no_interp_dropped = no_interp.clone();
-        no_interp_dropped.needed.retain(|n| n != "libm.so.6");
+        no_interp_dropped
+            .needed
+            .retain(|n| n != "libchard_unused.so");
         assert_eq!(
             read(&no_interp_dropped),
             ("no-loader-output".to_owned(), probe::Outcome::Indeterminate),

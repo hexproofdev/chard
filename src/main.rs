@@ -4669,10 +4669,16 @@ mod tests {
         }
         assert_eq!(
             with,
-            vec![(
-                serde_json::json!("rwx-segment-absent"),
-                vec![serde_json::json!("rwx_segment.c")]
-            )]
+            vec![
+                (
+                    serde_json::json!("rwx-segment-absent"),
+                    vec![serde_json::json!("rwx_segment.c")]
+                ),
+                (
+                    serde_json::json!("textrel-absent"),
+                    vec![serde_json::json!("textrel_word.c")]
+                ),
+            ]
         );
     }
 

@@ -6,14 +6,31 @@
 use super::common::{excerpt_around, excerpt_at, needle_line, structured_stream};
 use crate::compile::BuildRecord;
 use crate::probe::{Detection, Evidence, Outcome};
-use crate::report::gating_rule::{self, DetectorRule};
 
 // --- compiler-diag detectors --------------------------------------------------
 
 pub(crate) fn detect_hardened_warning(ev: &Evidence<'_>) -> Detection {
+    // Under `-fdiagnostics-color` gcc colours each quoted option, which puts escape
+    // sequences between the option and its closing quote, where the needle runs; the canary's
+    // name is coloured whole and still matches, so the downgrade would read as absent. The
+    // sequences are taken out before the read.
+    let uncoloured = ev
+        .build
+        .filter(|b| b.stderr.contains('\u{1b}'))
+        .map(|b| BuildRecord {
+            stderr: without_escapes(&b.stderr),
+            ..b.clone()
+        });
+    let ev = &Evidence {
+        macros: ev.macros,
+        elf: ev.elf,
+        build: uncoloured.as_ref().or(ev.build),
+        run: ev.run,
+        workdir: ev.workdir,
+    };
     // The wording, never the `[-Whardened]` tag: see `diag_severity_of` for the three
     // measured ways keying on an option name goes wrong.
-    let mut detection = diag_presence_with(ev, HARDENED_DOWNGRADE_NEEDLES, Canary::AskedByFlags);
+    let mut detection = diag_presence(ev, HARDENED_DOWNGRADE_NEEDLES);
     let unread = ev.build.and_then(|build| {
         let (index, _) = needle_line(&build.stderr, &["is not enabled by"])?;
         build
@@ -31,6 +48,27 @@ pub(crate) fn detect_hardened_warning(ev: &Evidence<'_>) -> Detection {
         );
     }
     detection
+}
+
+/// `text` without its control sequences: ESC `[`, then parameter and intermediate bytes up
+/// to a final byte in `@` to `~`, the form gcc's and clang's colour takes. An ESC that opens
+/// no sequence is kept.
+fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `-Wl,--no-copy-dt-needed-entries`, read from a link that refused.
@@ -376,11 +414,18 @@ const HARDENED_DOWNGRADE_NEEDLES: &[&str] = &[
     "-fstack-protector-strong\u{2019} is not enabled by",
 ];
 const WARN_ALL_NEEDLES: &[&str] = &["chard_wall_dead_label"];
-const WARN_EXTRA_NEEDLES: &[&str] = &["different sign"];
+/// gcc 8 and later and clang say `different sign`; gcc 7 and earlier say `comparison between
+/// signed and unsigned integer expressions`.
+const WARN_EXTRA_NEEDLES: &[&str] = &["different sign", "between signed and unsigned"];
 const WARN_FORMAT_NEEDLES: &[&str] = &["expects argument of type", "format specifies type"];
 const FORMAT_NONLITERAL_NEEDLES: &[&str] = &["not a string literal"];
 const FORMAT_SECURITY_NEEDLES: &[&str] = &["not a string literal"];
-const CONVERSION_NEEDLES: &[&str] = &["may change value", "loses integer precision"];
+/// gcc 8 and later say `may change value`, gcc 7 and earlier `may alter its value`.
+const CONVERSION_NEEDLES: &[&str] = &[
+    "may change value",
+    "may alter its value",
+    "loses integer precision",
+];
 const SIGN_CONVERSION_NEEDLES: &[&str] = &["change the sign", "changes signedness"];
 const FALLTHROUGH_NEEDLES: &[&str] = &["may fall through", "fall-through between switch labels"];
 const TRAMPOLINE_NEEDLES: &[&str] = &["trampoline generated for nested function"];
@@ -424,69 +469,9 @@ fn build_observed_at(
 /// [`build_observed`] for the measurement it is sized from.
 const DIAG_EXCERPT: usize = 640;
 
-/// How a probe's canary comes to fire: from its own source, or from the build's flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Canary {
-    /// The probe's source pins the canary's warning; silence means it was taken away.
-    Pinned,
-    /// The canary fires only where the build's flags enable `-Wunused-variable`.
-    AskedByFlags,
-}
-
-/// The options that turn `-Wunused-variable` on, in gcc's and clang's spellings, each also
-/// read in its `-Werror=` form, which enables the warning as well as escalating it.
-const CANARY_WARNING_ENABLERS: &[&str] =
-    &["all", "unused", "unused-variable", "most", "everything"];
-
-/// Whether `argv` shows that the canary's warning was never asked for: no word in it may
-/// enable `-Wunused-variable`, may take diagnostics away, or may carry flags the record does
-/// not show. Read as a set of words, not in order, so any doubt keeps the other sentence.
-fn canary_never_asked(argv: &[String]) -> bool {
-    fn name(word: &str) -> Option<&str> {
-        let rest = word
-            .strip_prefix("-Werror=")
-            .or_else(|| word.strip_prefix("--warn-"))
-            .or_else(|| word.strip_prefix("-W"))?;
-        Some(rest.split_once('=').map_or(rest, |(n, _)| n))
-    }
-    fn enabler(name: Option<&str>) -> bool {
-        name.is_some_and(|n| CANARY_WARNING_ENABLERS.contains(&n))
-    }
-    let words = argv.iter().flat_map(|arg| {
-        let arg = arg.strip_prefix("-Xclang=").unwrap_or(arg);
-        match arg.strip_prefix("-Wp,") {
-            Some(list) => list.split(',').collect::<Vec<_>>(),
-            None => vec![arg],
-        }
-    });
-    !words.into_iter().any(|word| {
-        let taken_back = word
-            .strip_prefix("-Wno-")
-            .or_else(|| word.strip_prefix("--warn-no-"));
-        word == "--all-warnings"
-            || enabler(name(word))
-            || matches!(word, "-w" | "--no-warnings")
-            || enabler(taken_back)
-            || [
-                "-fdiagnostics-format=",
-                "-fdiagnostics-add-output=",
-                "-fdiagnostics-set-output=",
-            ]
-            .iter()
-            .any(|p| word.starts_with(p))
-            || word.starts_with('@')
-            || ["-specs", "--specs", "--config"]
-                .iter()
-                .any(|p| word.starts_with(p))
-    })
-}
-
-/// The rule a silent build whose flags never asked for the canary names
-/// ([`gating_rule::CANARY_NOT_ASKED_FOR`]).
-const CANARY_NOT_ASKED_FOR: DetectorRule = DetectorRule::of(gating_rule::CANARY_NOT_ASKED_FOR);
-
-/// What silence means, once the needles have not matched.
-fn diag_silence(build: &BuildRecord, observed: String, what: &str, canary: Canary) -> Detection {
+/// What silence means, once the needles have not matched. Every compiler-diag probe pins its
+/// canary in its source, so a silent canary means the diagnostics were taken away.
+fn diag_silence(build: &BuildRecord, observed: String, what: &str) -> Detection {
     if !build.succeeded() {
         return Detection::indeterminate(format!(
             "{observed} (the build failed without the {what}, so the failure is not \
@@ -494,16 +479,6 @@ fn diag_silence(build: &BuildRecord, observed: String, what: &str, canary: Canar
         ));
     }
     if !build.diagnostics_contain(DIAG_CANARY) {
-        if canary == Canary::AskedByFlags && canary_never_asked(&build.argv) {
-            return Detection::withheld(
-                CANARY_NOT_ASKED_FOR,
-                format!(
-                    "{observed} (neither the {what} nor the canary warning was emitted, and no \
-                     recorded flag of the build asked for the canary warning, as -Wall or \
-                     -Wunused-variable would, so silence cannot be read as absence)"
-                ),
-            );
-        }
         return Detection::indeterminate(format!(
             "{observed} (neither the {what} nor the canary warning was emitted: the build's \
              diagnostics are suppressed or redirected, so silence cannot be read as absence)"
@@ -515,11 +490,6 @@ fn diag_silence(build: &BuildRecord, observed: String, what: &str, canary: Canar
 /// Read a Table 1 warning as presence: did the diagnostic appear at all? Silence is read by
 /// [`diag_silence`].
 fn diag_presence(ev: &Evidence<'_>, needles: &[&str]) -> Detection {
-    diag_presence_with(ev, needles, Canary::Pinned)
-}
-
-/// [`diag_presence`] for a probe whose canary comes to fire as `canary` says.
-fn diag_presence_with(ev: &Evidence<'_>, needles: &[&str], canary: Canary) -> Detection {
     let Some(build) = ev.build else {
         return Detection::indeterminate("probe not built".to_owned());
     };
@@ -537,7 +507,7 @@ fn diag_presence_with(ev: &Evidence<'_>, needles: &[&str], canary: Canary) -> De
         None => {}
     }
 
-    diag_silence(build, observed, "diagnostic", canary)
+    diag_silence(build, observed, "diagnostic")
 }
 
 /// Read a Table 1 construct as severity: the same sentence appears either way, and
@@ -562,7 +532,7 @@ fn diag_severity(ev: &Evidence<'_>, needles: &[&str]) -> Detection {
         None => {}
     }
 
-    diag_silence(build, observed, "diagnostic", Canary::Pinned)
+    diag_silence(build, observed, "diagnostic")
 }
 
 /// gcc: "label 'x' defined but not used". clang: "unused label 'x'". Both quote the
@@ -572,7 +542,8 @@ pub(crate) fn detect_warn_all(ev: &Evidence<'_>) -> Detection {
 }
 
 pub(crate) fn detect_warn_extra(ev: &Evidence<'_>) -> Detection {
-    // gcc "of different signedness", clang "of different signs".
+    // gcc "of different signedness", clang "of different signs", gcc 7 and earlier
+    // "between signed and unsigned".
     diag_presence(ev, WARN_EXTRA_NEEDLES)
 }
 
@@ -644,7 +615,7 @@ pub(crate) fn detect_format_security(ev: &Evidence<'_>) -> Detection {
         None => {}
     }
 
-    diag_silence(build, observed, "format diagnostic", Canary::Pinned)
+    diag_silence(build, observed, "format diagnostic")
 }
 
 /// Was calling an undeclared function an error, or only a warning?

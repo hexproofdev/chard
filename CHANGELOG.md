@@ -96,6 +96,32 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     why the listing could not tell whether the driver is a wrapper. A warning under the context
     `toolchain.wrapper` says the compiler ran in a cleared environment and names `--env`. No
     verdict moves, and `run.inputs_sha256` digests none of the three.
+12. Under gcc 14 and later, expect `hardened-downgrade-warned` to read `off` where 0.2.0
+    withheld it under `canary-not-asked-for` in a profile without `-Wall`: the probe now turns
+    its canary on itself, and its controls no longer pass `-Wall`. No cell names that rule now.
+    Under `-fdiagnostics-color`, expect `on` where gcc reported the downgrade and 0.2.0 read
+    `off`: the colour's escape sequences are taken out before the read.
+13. On musl, expect `as-needed` to read `on` or `off` where 0.2.0 read `probe-invalid`. The
+    probe links a library of its own, `libchard_unused.so`, where it linked libm, which musl's
+    C library contains; the `DT_NEEDED` entry the check reads is that library's everywhere.
+    The library is built shared only, so a profile that links `-static` reads `build-failed`.
+    It is built with GNU ld's `-soname` and `-rpath-link`. Where the link stops on one the
+    linker does not know, as Apple's ld does, no library is built and the check reads
+    `indeterminate` with `gating.rule` `probe-unmeasured`. On macOS that is each built-in
+    profile; 0.2.0 read `indeterminate` there under `bare` and `bare-optimized`, from the
+    Mach-O artifact, and `build-failed` under `openssf-tldr`, whose linker flags Apple's ld
+    refused and the measured builds now leave out (entry 2). Where a refused flag of the
+    profile stays in the measured build, the check reads `build-failed` as before.
+14. On aarch64, expect `textrel-absent` to read `on` or `off` under clang where 0.2.0 read
+    `probe-invalid`. Its positive arm now links a second input, `textrel_word.c`, holding an
+    address in read-only data, and each of its positive lists carries
+    `-Wl,-u,chard_textrel_word`; on aarch64 the list is `-Wl,-z,notext` and that root, without
+    the `-mcmodel=large` that ld.bfd and lld refused under clang. The probe listing carries the
+    input in `positive_inputs`, and `positive_control_by_arch`.
+15. Under gcc 4.4 to 7, expect `conversion-warns-on-narrowing` and `warn-extra` to read `on` or
+    `off` where 0.2.0 read `probe-invalid`: the older wording of the two warnings is read.
+    Under gcc 4.2.4 `conversion-warns-on-narrowing` reads `probe-invalid` as before, and under
+    gcc 4.0.3 both do.
 
 ## 0.2.0
 

@@ -887,6 +887,221 @@ exec "$REAL" "$@""#,
     );
 }
 
+/// A wrapper whose linker answers as Apple's ld does a link carrying any of GNU ld's words in
+/// `refused` (`-soname`, `-rpath-link`), in the words and exit status macOS 27's Apple clang 21
+/// gave.
+fn driver_with_apple_ld(work: &Path, refused: &[&str]) -> PathBuf {
+    let patterns = refused
+        .iter()
+        .map(|word| format!("-Wl,{word},*"))
+        .collect::<Vec<_>>()
+        .join("|");
+    fake_driver(
+        work,
+        &format!(
+            r#"for a in "$@"; do
+  case "$a" in
+    {patterns})
+      echo "ld: unknown options: {words} " >&2
+      echo "clang: error: linker command failed with exit code 1 (use -v to see invocation)" >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" "$@""#,
+            words = refused.join(" ")
+        ),
+    )
+}
+
+#[test]
+fn a_linker_without_gnu_lds_library_words_withholds_as_needed_never_build_failed() {
+    if !can_run("that a linker without -soname withholds as-needed, never build-failed") {
+        return;
+    }
+    let refusals: [&[&str]; 3] = [&["-soname", "-rpath-link"], &["-soname"], &["-rpath-link"]];
+    for refused in refusals {
+        for profile in ["bare", "openssf-tldr"] {
+            let case = format!("{} under {profile}", refused.join(" "));
+            let work = common::Work::new(
+                "fakedriver",
+                &format!("apple-ld-as-needed-{}-{profile}", refused.join("")),
+            );
+            let driver = driver_with_apple_ld(work.dir(), refused);
+
+            let report = measure_probes_under(
+                &driver,
+                work.dir(),
+                &["--profile", profile],
+                &["link-unused-library"],
+            );
+
+            let obs = observation(&report, "as-needed");
+            assert_eq!(
+                obs["verdict"].as_str(),
+                Some("indeterminate"),
+                "{case}: {obs}"
+            );
+            assert_eq!(
+                obs["gating"]["rule"].as_str(),
+                Some("probe-unmeasured"),
+                "{case}: chard's own library could not be built: {obs}"
+            );
+            assert!(
+                obs.get("controls").is_none_or(Value::is_null),
+                "{case}: no arm is built where the measured build could not be: {obs}"
+            );
+            let said = format!("ld: unknown options: {}", refused.join(" "));
+            let reason = obs["gating"]["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains(&said),
+                "{case}: the withholding quotes the linker: {reason}"
+            );
+            assert!(
+                obs.get("build_rejection").is_none_or(Value::is_null),
+                "{case}: no profile flag was refused: {obs}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_linker_without_gnu_lds_library_words_still_withholds_copy_dt_needed_on_its_scaffolding() {
+    if !can_run("that a linker without -soname withholds no-copy-dt-needed on its scaffolding") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "apple-ld-copy-dt-needed");
+    let driver = driver_with_apple_ld(work.dir(), &["-soname", "-rpath-link"]);
+
+    let report = measure_probes(&driver, work.dir(), &["copy-dt-needed"]);
+
+    let obs = observation(&report, "no-copy-dt-needed");
+    assert_eq!(obs["verdict"].as_str(), Some("indeterminate"), "{obs}");
+    assert_eq!(
+        obs["gating"]["rule"].as_str(),
+        Some("scaffolding-unbuildable"),
+        "{obs}"
+    );
+}
+
+#[test]
+fn a_library_of_chards_chain_that_fails_for_another_reason_is_build_failed() {
+    if !can_run("that only a linker without the chain's words makes as-needed unmeasured") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "chain-link-fails");
+    let driver = fake_driver(
+        work.dir(),
+        r#"case " $* " in
+  *" -shared "*)
+    echo "ld: link_unused_library_lib.c:(.text+0x5): undefined reference to 'chard_missing'" >&2
+    echo "collect2: error: ld returned 1 exit status" >&2
+    exit 1 ;;
+esac
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_probes(&driver, work.dir(), &["link-unused-library"]);
+
+    let obs = observation(&report, "as-needed");
+    assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+    assert!(
+        obs["gating"].is_null(),
+        "no rule names a link failure: {obs}"
+    );
+}
+
+#[test]
+fn a_warning_naming_a_library_flag_beside_another_failure_is_build_failed() {
+    if !can_run("that a warning naming -fPIC does not make as-needed unmeasured") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "chain-warning-beside-failure");
+    let driver = fake_driver(
+        work.dir(),
+        r#"case " $* " in
+  *" -shared "*)
+    echo "clang: warning: unknown argument ignored in clang-cl: '-fPIC'" >&2
+    echo "ld: link_unused_library_lib.c:(.text+0x5): undefined reference to 'chard_missing'" >&2
+    exit 1 ;;
+esac
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_probes(&driver, work.dir(), &["link-unused-library"]);
+
+    let obs = observation(&report, "as-needed");
+    assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+    assert!(
+        obs["gating"].is_null(),
+        "the link stopped on its undefined reference, not on the warning: {obs}"
+    );
+}
+
+#[test]
+fn a_driver_refusing_the_profiles_fpic_fails_as_needed_under_the_profile() {
+    if !can_run("that a refused -fPIC is not read as chard's library flags") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "chain-fpic-refused");
+    let driver = fake_driver(
+        work.dir(),
+        r#"for a in "$@"; do
+  case "$a" in
+    -fPIC)
+      echo "clang: error: unknown argument: '-fPIC'" >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_explicit_published(
+        &work,
+        &driver,
+        "fpic",
+        "-O2 -fPIC",
+        &["link-unused-library"],
+    );
+
+    let obs = observation(&report, "as-needed");
+    assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+    assert!(
+        obs["gating"].is_null(),
+        "-fPIC is the profile's word as well as chard's: {obs}"
+    );
+}
+
+#[test]
+fn a_driver_without_shared_fails_a_probe_that_builds_no_library_of_its_own() {
+    if !can_run("that only a probe with a library of its own is unmeasured for -shared") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "no-shared-no-chain");
+    let driver = fake_driver(
+        work.dir(),
+        r#"for a in "$@"; do
+  case "$a" in
+    -shared)
+      echo "ld: unknown options: -shared " >&2
+      exit 1 ;;
+  esac
+done
+exec "$REAL" "$@""#,
+    );
+
+    let report = measure_probes(&driver, work.dir(), &["shared-object-defaults"]);
+
+    let observations = report["observations"].as_array().expect("observations");
+    assert!(!observations.is_empty(), "the probe's checks were measured");
+    for obs in observations {
+        assert_eq!(obs["verdict"].as_str(), Some("build-failed"), "{obs}");
+        assert!(
+            obs["gating"].is_null(),
+            "a probe with no library of its own is not unmeasured: {obs}"
+        );
+    }
+}
+
 /// A wrapper that hands the real driver the link defaults a distribution's spec file adds,
 /// ahead of the caller's own words so a control's `-z norelro` still undoes them: `always`
 /// on every link of a C source, and `pie` with `-fPIE -pie` on a link that asks for neither
@@ -14975,4 +15190,83 @@ fn a_normalized_runs_nonce_is_derived_from_the_question_its_report_publishes() {
         published_witness(&report),
         (expected.nonce_hex().to_owned(), "derived".to_owned())
     );
+}
+
+/// gcc 4.8.5's stderr for the two probes, as a chard 0.2.0 report published it, written by a
+/// driver that builds with the host's `cc` and prints nothing of its own: the warning where
+/// its flag is the last of its pair, and the pinned canary in every compile.
+const GCC_4_8_5_WORDING: &str = r#"conv=0; extra=0; src=
+for a in "$@"; do
+  case "$a" in
+    -E|-dM) exec "$REAL" "$@" ;;
+    -Wconversion) conv=1 ;;
+    -Wno-conversion) conv=0 ;;
+    -Wextra) extra=1 ;;
+    -Wno-extra) extra=0 ;;
+    *warn_conversion.c) src=conversion ;;
+    *warn_extra.c) src=extra ;;
+  esac
+done
+[ -n "$src" ] || exec "$REAL" "$@"
+"$REAL" "$@" 2>/dev/null || exit $?
+if [ "$src" = conversion ]; then
+  if [ "$conv" = 1 ]; then
+    printf '%s\n' "warn_conversion.c: In function 'chard_narrow':" \
+      "warn_conversion.c:12:5: warning: conversion to 'char' from 'int' may alter its value [-Wconversion]" \
+      "     char c = chard_wide;" "     ^" >&2
+  fi
+  printf '%s\n' "warn_conversion.c: In function 'main':" \
+    "warn_conversion.c:20:9: warning: unused variable 'chard_canary_unused' [-Wunused-variable]" \
+    "     int chard_canary_unused = 0;" "         ^" >&2
+else
+  if [ "$extra" = 1 ]; then
+    printf '%s\n' "warn_extra.c: In function 'chard_extra_signcmp':" \
+      "warn_extra.c:12:24: warning: comparison between signed and unsigned integer expressions [-Wsign-compare]" \
+      "     return signed_side < unsigned_side;" "                        ^" >&2
+  fi
+  printf '%s\n' "warn_extra.c: In function 'main':" \
+    "warn_extra.c:19:9: warning: unused variable 'chard_canary_unused' [-Wunused-variable]" \
+    "     int chard_canary_unused = 0;" "         ^" >&2
+fi"#;
+
+#[test]
+fn gcc_4_8_5s_wording_of_the_conversion_and_sign_compare_warnings_is_read() {
+    if !can_run("that gcc 7 and earlier's wording of -Wconversion and -Wsign-compare is read") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "gcc-4.8.5-wording");
+    let driver = fake_driver(work.dir(), GCC_4_8_5_WORDING);
+    let report = measure(
+        &driver,
+        work.dir(),
+        &[
+            "--profile",
+            "bare",
+            "--probe",
+            "warn-conversion",
+            "--probe",
+            "warn-extra",
+        ],
+    );
+    assert_schema_valid("gcc 4.8.5 wording", &report);
+    for (check, wording) in [
+        ("conversion-warns-on-narrowing", "may alter its value"),
+        ("warn-extra", "comparison between signed and unsigned"),
+    ] {
+        let (cell, rule) = cell_and_rule(&report, check);
+        assert_eq!(rule, None, "{check}: {cell}");
+        assert_eq!(cell["verdict"], "off", "{check}: {}", cell["controls"]);
+        assert_eq!(
+            cell["controls"]["positive"]["outcome"], "present",
+            "{check}"
+        );
+        assert_eq!(cell["controls"]["negative"]["outcome"], "absent", "{check}");
+        assert!(
+            cell["controls"]["positive"]["build"]["stderr"]
+                .as_str()
+                .is_some_and(|s| s.contains(wording)),
+            "{check}: the positive arm did not carry the old wording: {}",
+            cell["controls"]["positive"]
+        );
+    }
 }
