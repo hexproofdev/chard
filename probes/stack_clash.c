@@ -137,7 +137,9 @@ int main(void)
     /*Eight times the stack limit, so the allocation certainly overruns it and the only question is
      *where the first touch lands. */
     unsigned long long lim = (unsigned long long) rl.rlim_cur;
-    if (lim > ULLONG_MAX / 8ULL || lim * 8ULL > (unsigned long long) SIZE_MAX) {
+    /* ~0ULL, not ULLONG_MAX: glibc 2.7's <limits.h> defines that only for C99, and gcc
+     * before 5 compiles gnu89 by default. */
+    if (lim > ~0ULL / 8ULL || lim * 8ULL > (unsigned long long) SIZE_MAX) {
         say("SCPRT probe-invalid=allocation-overflow\n");
         return CHARD_EXIT_DECLINED;
     }

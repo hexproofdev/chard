@@ -1803,6 +1803,43 @@ fn the_ubsan_probe_withholds_off_without_its_constructs_or_its_witness() {
     assert_eq!(fed, 6, "every case was built and read");
 }
 
+/// C as `Some(false)`, C++ as `Some(true)`, by the extension the probes are written with.
+fn cxx_of(name: &std::ffi::OsStr) -> Option<bool> {
+    match Path::new(name).extension()?.to_str()? {
+        "c" => Some(false),
+        "cpp" => Some(true),
+        _ => None,
+    }
+}
+
+/// Every distinct C or C++ source the corpus embeds, probe, auxiliary and a positive arm's
+/// own input, by name, checked against the directory the sources are embedded from, so a
+/// source the corpus stopped naming, or a file it never named, shows as a count that differs.
+fn c_and_cxx_sources() -> BTreeMap<&'static str, &'static str> {
+    let mut sources = BTreeMap::new();
+    for p in probe::CORPUS {
+        sources.insert(p.source_name, p.source);
+        for aux in p.aux_libs {
+            sources.insert(aux.source_name, aux.source);
+        }
+    }
+    for input in probe::POSITIVE_INPUTS {
+        sources.insert(input.source_name, input.source);
+    }
+    sources.retain(|name, _| cxx_of(name.as_ref()).is_some());
+    let on_disk = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("probes"))
+        .expect("listing probes/")
+        .filter(|e| cxx_of(&e.as_ref().expect("a probes/ entry").file_name()).is_some())
+        .count();
+    assert_eq!(
+        sources.len(),
+        on_disk,
+        "the corpus embeds {} C and C++ sources and probes/ holds {on_disk}",
+        sources.len()
+    );
+    sources
+}
+
 #[test]
 fn every_probe_source_builds_in_the_oldest_default_dialect() {
     let verifies = "that the probe sources build under gnu89 and C++98";
@@ -1815,42 +1852,11 @@ fn every_probe_source_builds_in_the_oldest_default_dialect() {
     }
     let work = common::Work::new("probe-sources", "oldest-dialect");
     work.write(probe::SELFREPORT_HEADER_NAME, probe::SELFREPORT_HEADER);
+    let sources = c_and_cxx_sources();
 
-    // C as `Some(false)`, C++ as `Some(true)`, by the extension the probes are written with.
-    let cxx_of = |name: &std::ffi::OsStr| match Path::new(name).extension()?.to_str()? {
-        "c" => Some(false),
-        "cpp" => Some(true),
-        _ => None,
-    };
-    // The frame: every distinct C or C++ source the corpus embeds, probe, auxiliary and a
-    // positive arm's own input.
-    let mut sources = BTreeMap::new();
-    for p in probe::CORPUS {
-        sources.insert(p.source_name, p.source);
-        for aux in p.aux_libs {
-            sources.insert(aux.source_name, aux.source);
-        }
-    }
-    for input in probe::POSITIVE_INPUTS {
-        sources.insert(input.source_name, input.source);
-    }
-    sources.retain(|name, _| cxx_of(name.as_ref()).is_some());
-    // Checked against the directory the sources are embedded from, so a source the corpus
-    // stopped naming, or a file it never named, shows as a count that differs.
-    let on_disk = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("probes"))
-        .expect("listing probes/")
-        .filter(|e| cxx_of(&e.as_ref().expect("a probes/ entry").file_name()).is_some())
-        .count();
-    assert_eq!(
-        sources.len(),
-        on_disk,
-        "the corpus embeds {} C and C++ sources and probes/ holds {on_disk}",
-        sources.len()
-    );
-
-    let syntax = |source: &Path, cxx: bool, std: Option<&str>| {
+    let syntax = |source: &Path, cxx: bool, flags: &[&str]| {
         Command::new(if cxx { "c++" } else { "cc" })
-            .args(std)
+            .args(flags)
             .arg("-fsyntax-only")
             .arg("-I")
             .arg(work.dir())
@@ -1858,30 +1864,56 @@ fn every_probe_source_builds_in_the_oldest_default_dialect() {
             .output()
             .expect("spawning the compiler")
     };
+    // The host's glibc gives gnu89 C99's library names, such as `ULLONG_MAX`; glibc 2.7 gave
+    // them only to C99. `-D_XOPEN_SOURCE=500` asks the host's glibc for that older surface,
+    // so a C source that uses one fails here as it failed there. Each source is first built
+    // as it stands under the define, so a name the define alone hides is not read as the
+    // dialect's; the stack-clash probe, which once used `ULLONG_MAX`, must not be one.
+    let old_glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
+    let old_surface = "-D_XOPEN_SOURCE=500";
     let mut fed = 0usize;
     let mut checked = 0usize;
     let mut rejected_as_they_stand = Vec::new();
+    let mut old_checked = 0usize;
+    let mut old_rejected = Vec::new();
     let mut failures = Vec::new();
     for (name, source) in &sources {
         fed += 1;
         let cxx = cxx_of(name.as_ref()) == Some(true);
         let old = if cxx { "-std=c++98" } else { "-std=gnu89" };
         let path = work.write(name, source);
-        if !syntax(&path, cxx, None).status.success() {
+        if !syntax(&path, cxx, &[]).status.success() {
             rejected_as_they_stand.push(*name);
             continue;
         }
         checked += 1;
-        let out = syntax(&path, cxx, Some(old));
+        let out = syntax(&path, cxx, &[old]);
         if !out.status.success() {
             failures.push(format!("{name} under {old}:\n{}", text(&out.stderr)));
+        }
+        if cxx || !old_glibc {
+            continue;
+        }
+        if !syntax(&path, false, &[old_surface]).status.success() {
+            old_rejected.push(*name);
+            continue;
+        }
+        old_checked += 1;
+        let out = syntax(&path, false, &[old, old_surface]);
+        if !out.status.success() {
+            failures.push(format!(
+                "{name} under {old} {old_surface}:\n{}",
+                text(&out.stderr)
+            ));
         }
     }
     eprintln!(
         "oldest-dialect: fed {fed} of {} sources; {checked} checked; {} rejected by the host \
-         as they stand: {rejected_as_they_stand:?}",
+         as they stand: {rejected_as_they_stand:?}; under {old_surface}, {old_checked} C \
+         sources checked and {} rejected as they stand: {old_rejected:?}",
         sources.len(),
-        rejected_as_they_stand.len()
+        rejected_as_they_stand.len(),
+        old_rejected.len()
     );
     assert_eq!(fed, sources.len(), "every source in the frame was fed");
     assert_eq!(checked + rejected_as_they_stand.len(), fed);
@@ -1889,6 +1921,17 @@ fn every_probe_source_builds_in_the_oldest_default_dialect() {
         checked > fed / 2,
         "only {checked} of {fed} sources built as they stand: {rejected_as_they_stand:?}"
     );
+    if old_glibc {
+        assert!(
+            old_checked > checked / 2,
+            "only {old_checked} of {checked} sources built as they stand under {old_surface}: \
+             {old_rejected:?}"
+        );
+        assert!(
+            !old_rejected.contains(&"stack_clash.c"),
+            "stack_clash.c was not checked under {old_surface}"
+        );
+    }
     assert!(
         failures.is_empty(),
         "{} of {checked} probe sources do not build in the oldest default dialect:\n{}",

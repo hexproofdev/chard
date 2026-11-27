@@ -175,6 +175,10 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     neither a rule nor a cause, one `coverage.withholding` counts under `no_named_cause`,
     carries no kind. The digest carries neither key. DESIGN.md says why each rule that could
     sit in two kinds sits where it does. No verdict, premise or rule id moves.
+21. Under gcc 4.2.4 with glibc 2.7 and gcc 4.0.3 with glibc 2.3.6, expect
+    `stack-clash-guard-page` to read `unsupported` under `flag-unknown-to-driver` where 0.2.0
+    read `build-failed`. The probe used `ULLONG_MAX`, which those C libraries define only for
+    C99, and those compilers compile gnu89 by default.
 
 ## 0.2.0
 
