@@ -1492,6 +1492,15 @@ pub struct Probe {
     pub checks: &'static [Check],
 }
 
+/// The probes one run of which can end either way by chance, whatever the build, each with
+/// the rule its decoder gives for running it again. `pac-ret-enforced` is the one: its
+/// overwritten return address passes authentication in a signed build once in 2^7 runs, or
+/// 2^3 (`decode::runtime::PAC_RUNS`). One run of such a probe would publish chance as an
+/// `off`, or withhold a triple that discriminates. A probe whose verdict rests on a value
+/// the kernel draws anew for each run, as a key, belongs here.
+pub const REPEATED_PROBES: &[(&str, crate::run::Repeat)] =
+    &[("pac-ret-enforced", crate::decode::runtime::PAC_REPEAT)];
+
 /// A shared library built to stand behind a probe, not measured itself.
 #[derive(Debug)]
 pub struct AuxLib {
@@ -1519,6 +1528,15 @@ impl Probe {
             self.link_mode,
             LinkMode::Executable | LinkMode::ExecutableNoPie
         ) && self.checks.iter().any(|c| c.channel().needs_run())
+    }
+
+    /// How this probe's run is settled where one run can end either way by chance
+    /// ([`REPEATED_PROBES`]), in every arm alike; `None` for a probe one run settles.
+    #[must_use]
+    pub fn repeat(&self) -> Option<crate::run::Repeat> {
+        REPEATED_PROBES
+            .iter()
+            .find_map(|(id, repeat)| (*id == self.id).then_some(*repeat))
     }
 
     /// Whether the probe's source writes the `.chard.report` self-report into its
@@ -5629,6 +5647,32 @@ pub(crate) mod tests {
                 assert!(seen.insert(check.id), "duplicate check id: {}", check.id);
             }
         }
+    }
+
+    /// A rule for a probe that never runs, or a second rule for one probe, would be read by
+    /// nothing: `Probe::repeat` takes the first entry of a probe that is run.
+    #[test]
+    fn every_repeated_probe_is_one_the_corpus_runs_and_is_listed_once() {
+        for (id, repeat) in REPEATED_PROBES {
+            let probe = CORPUS
+                .iter()
+                .find(|p| p.id == *id)
+                .unwrap_or_else(|| panic!("{id} is no probe of the corpus"));
+            assert!(probe.needs_run(), "{id} is never run");
+            assert!(repeat.runs > 1, "{id} repeats nothing");
+            assert_eq!(probe.repeat().map(|r| r.runs), Some(repeat.runs));
+            assert_eq!(
+                REPEATED_PROBES.iter().filter(|(i, _)| i == id).count(),
+                1,
+                "{id} is listed twice"
+            );
+        }
+        let repeated: Vec<&str> = CORPUS
+            .iter()
+            .filter(|p| p.repeat().is_some())
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(repeated, ["pac-ret-enforced"]);
     }
 
     #[test]

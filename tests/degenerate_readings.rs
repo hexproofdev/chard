@@ -872,11 +872,18 @@ const ROWS: &[Row] = &[
     },
     Row {
         detector: "detect_pac_ret_enforced",
-        control: case(
-            "the marker reached",
-            "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked\n",
-        ),
-        control_reads: Outcome::Absent,
+        // The death, since one run at the marker settles nothing (`missing`, below).
+        control: Case {
+            stderr: "chard-fault-v1 signal=4 code=2 sent=no arch=aarch64 pc=0xb95168ec0cdc \
+                     addr=0xb95168ec0cdc word=0xd50323bf esr=0x72000000 at-target=no\n",
+            exit: -1,
+            signal: Some("SIGILL"),
+            ..case(
+                "the return died by an authentication failure",
+                "PAC hwcap=yes fpac=yes\nPAC return=attempted\n",
+            )
+        },
+        control_reads: Outcome::Present,
         empty: Form::Cases(&[case("empty stream", "")]),
         zero: Form::Cases(&[
             case(
@@ -889,6 +896,10 @@ const ROWS: &[Row] = &[
             ),
         ]),
         missing: Form::Cases(&[
+            case(
+                "one run at the marker, with none of the fifteen an `off` needs beside it",
+                "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked\n",
+            ),
             case(
                 "no hwcap line",
                 "PAC return=attempted\nPAC return=hijacked\n",
@@ -1085,6 +1096,7 @@ fn run_record(c: &Case) -> RunRecord {
         output_truncated: false,
         duration_ms: 1,
         environment: None,
+        earlier_runs: Vec::new(),
     }
 }
 

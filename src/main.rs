@@ -1040,6 +1040,9 @@ fn corpus_listing() -> serde_json::Value {
                     .iter()
                     .map(|(name, value)| (*name, *value))
                     .collect::<BTreeMap<_, _>>(),
+                // `probe::Probe::repeat`: the most runs one build of this probe is given
+                // before its reading settles, 1 for every probe but one.
+                "max_runs": p.repeat().map_or(1, |rule| rule.runs),
                 "checks": p.checks.iter().map(|c| serde_json::json!({
                     "id": c.id,
                     "flag": c.flag,

@@ -2028,6 +2028,31 @@ const PAC_HIJACKED: &str = "PAC return=hijacked";
 /// `victim` returned to its caller: the overwrite did not take.
 const PAC_RETURNED: &str = "PAC return=returned";
 
+/// The runs of `pac_ret_enforced.c` that must each reach the marker before the build reads
+/// `absent`. A signed return authenticates the unsigned address the probe writes whenever
+/// the code computed for it is zero, the bits the address already has, and the kernel draws
+/// new keys for each run. The code is the bits between the address and bit 55: 7 with 48-bit
+/// addresses, where one signed run in 128 reaches the marker, and 3 with 52-bit addresses,
+/// where one in 8 does. Sixteen signed runs all reach it once in 2^48 with 3 bits and once
+/// in 2^112 with 7.
+pub(crate) const PAC_RUNS: usize = 16;
+
+/// Whether a run that printed `stdout` and ended `cleanly` reached the marker on a machine
+/// whose kernel reports address authentication: the one ending a signed return and an
+/// unsigned one both have.
+fn pac_marker_reached(stdout: &str, cleanly: bool) -> bool {
+    cleanly
+        && pac_reading(stdout)
+            .is_some_and(|r| r.hwcap == "yes" && r.attempted && r.hijacked && !r.returned)
+}
+
+/// `pac_ret_enforced.c`'s [`crate::run::Repeat`]: a run that reached the marker is made
+/// again, up to [`PAC_RUNS`].
+pub(crate) const PAC_REPEAT: crate::run::Repeat = crate::run::Repeat {
+    again: |run| pac_marker_reached(&run.stdout, run.exited_cleanly()),
+    runs: PAC_RUNS,
+};
+
 /// What `pac_ret_enforced.c` printed before the return, and what came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PacReading<'a> {
@@ -2147,18 +2172,39 @@ pub(crate) fn detect_pac_ret_enforced(ev: &Evidence<'_>) -> Detection {
         ));
     }
     if r.hijacked {
-        return if run.exited_cleanly() {
-            Detection::absent(format!(
-                "{line} / {PAC_HIJACKED}: the return through the overwritten address reached the address written"
-            ))
-        } else {
-            Detection::indeterminate(format!(
-                "{line} / {PAC_HIJACKED} (exit={} signal={:?}): the marker was reached but the process did not end as the marker ends it",
-                run.exit_status, run.signal
-            ))
-        };
+        return pac_marker(run, line);
     }
     pac_death(run, &r)
+}
+
+/// What `detect_pac_ret_enforced` reads from a run that reached the marker: `absent` where
+/// [`PAC_RUNS`] runs each did, and nothing from fewer, which a signed return also gives.
+fn pac_marker(run: &RunRecord, line: &str) -> Detection {
+    if !run.exited_cleanly() {
+        return Detection::indeterminate(format!(
+            "{line} / {PAC_HIJACKED} (exit={} signal={:?}): the marker was reached but the process did not end as the marker ends it",
+            run.exit_status, run.signal
+        ));
+    }
+    let runs = run.runs();
+    let strays = run
+        .earlier_runs
+        .iter()
+        .filter(|e| !pac_marker_reached(&e.stdout, e.exited_cleanly()))
+        .count();
+    if strays > 0 {
+        return Detection::indeterminate(format!(
+            "{line} / {PAC_HIJACKED}: {strays} of the {runs} runs recorded did not reach the address written and were followed by another"
+        ));
+    }
+    if runs < PAC_RUNS {
+        return Detection::indeterminate(format!(
+            "{line} / {PAC_HIJACKED}: the return through the overwritten address reached the address written in the {runs} run(s) recorded, and an unsigned return is read from {PAC_RUNS} that each reach it; a signed return reaches it too where the code computed for the address is zero"
+        ));
+    }
+    Detection::absent(format!(
+        "{line} / {PAC_HIJACKED}: the return through the overwritten address reached the address written in each of {runs} runs"
+    ))
 }
 
 /// What `detect_pac_ret_enforced` reads from a probe whose return neither reached the marker nor
@@ -2168,6 +2214,8 @@ fn pac_death(run: &RunRecord, r: &PacReading<'_>) -> Detection {
     let line = r.line;
     match (run.signal.as_deref(), run.fault()) {
         (Some("SIGILL"), Some(crate::run::Fault::PacFailure)) if r.fpac != "no" => {
+            // A build that signs nothing never dies so, whatever the runs before this one
+            // did, and the sentence is the same after any number of them.
             Detection::present(
                 None,
                 format!(

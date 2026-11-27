@@ -132,6 +132,33 @@ fn the_listing_names_each_runtime_checks_run_basis() {
     );
 }
 
+/// The listing says which probe one build of is run more than once, and how often at most:
+/// the count a reader of a run record's `earlier_runs` needs.
+#[test]
+fn the_listing_names_the_probe_whose_run_is_made_again() {
+    let (code, listing) = json_of(&chard(&["probes"]));
+    assert_eq!(code, 0);
+    let probes = listing["probes"].as_array().expect("probes");
+    let repeated: Vec<(&str, u64)> = probes
+        .iter()
+        .map(|p| {
+            let id = p["id"].as_str().expect("id");
+            let runs = p["max_runs"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{id} lists max_runs {:?}", p["max_runs"]));
+            assert!(runs >= 1, "{id} is listed with no run");
+            (id, runs)
+        })
+        .filter(|(_, runs)| *runs != 1)
+        .collect();
+    assert!(
+        probes.len() > 1,
+        "the listing named {} probe(s)",
+        probes.len()
+    );
+    assert_eq!(repeated, [("pac-ret-enforced", 16)]);
+}
+
 /// Every macro and `elf-static` check id: the ones a report publishes readings for.
 fn predicate_checks() -> Vec<String> {
     checks()

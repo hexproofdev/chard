@@ -170,9 +170,51 @@ pub struct RunRecord {
     /// Every variable the probe received, with its value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<BTreeMap<String, String>>,
+    /// The runs of the same artifact made before this one, oldest first, each of which its
+    /// probe's [`Repeat`] sent to be made again. Empty for every probe that has none, and
+    /// where the first run settled the reading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_runs: Vec<EarlierRun>,
+}
+
+/// A run that settled nothing and was made again: what it printed and how it ended. Its
+/// argv, environment and deadline are those of the [`RunRecord`] that carries it, and its
+/// streams were read whole, or it would not have been repeated ([`execute_settled`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierRun {
+    pub exit_status: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u128,
+}
+
+impl EarlierRun {
+    /// As [`RunRecord::exited_cleanly`].
+    #[must_use]
+    pub fn exited_cleanly(&self) -> bool {
+        self.signal.is_none() && self.exit_status == 0
+    }
+}
+
+/// How a probe whose one run can end either way by chance is settled: a run `again` holds
+/// of says nothing alone and is made once more, until `runs` have been made.
+#[derive(Debug, Clone, Copy)]
+pub struct Repeat {
+    /// Whether this ending is one the protected and the unprotected build can both have.
+    pub again: fn(&RunRecord) -> bool,
+    /// The most runs made, the first among them.
+    pub runs: usize,
 }
 
 impl RunRecord {
+    /// How many runs this record holds: its own and those before it.
+    #[must_use]
+    pub fn runs(&self) -> usize {
+        self.earlier_runs.len().saturating_add(1)
+    }
+
     /// True when the process died by `SIGABRT`, the usual shape of a hardening
     /// check firing.
     pub fn aborted(&self) -> bool {
@@ -692,7 +734,42 @@ pub fn execute(
         output_truncated,
         duration_ms,
         environment: Some(environment),
+        earlier_runs: Vec::new(),
     })
+}
+
+/// [`execute`], made again while `repeat` says the run settled nothing and fewer than its
+/// `runs` have been made. The record is the last run's and carries the others in
+/// [`RunRecord::earlier_runs`]. A run whose streams were not read whole is never repeated:
+/// it is withheld as it stands.
+///
+/// # Errors
+///
+/// As [`execute`], for any of the runs.
+pub fn execute_settled(
+    binary: &Path,
+    work: &Path,
+    timeout: Duration,
+    pins: &[(&str, &str)],
+    repeat: Option<Repeat>,
+) -> Result<RunRecord> {
+    let mut record = execute(binary, work, timeout, pins)?;
+    let Some(repeat) = repeat else {
+        return Ok(record);
+    };
+    while record.runs() < repeat.runs && record.stream_cut().is_none() && (repeat.again)(&record) {
+        let mut next = execute(binary, work, timeout, pins)?;
+        next.earlier_runs = std::mem::take(&mut record.earlier_runs);
+        next.earlier_runs.push(EarlierRun {
+            exit_status: record.exit_status,
+            signal: record.signal,
+            stdout: record.stdout,
+            stderr: record.stderr,
+            duration_ms: record.duration_ms,
+        });
+        record = next;
+    }
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -713,6 +790,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         };
 
         assert!(record(None, 0).exited_cleanly());
@@ -741,6 +819,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         };
         assert!(run.stream_cut().is_none());
         assert_eq!(run.timeout_note(), "probe timed out");
@@ -989,6 +1068,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         }
     }
 
@@ -1568,6 +1648,88 @@ mod tests {
         assert_eq!(
             (record.exit_status, record.signal.as_deref()),
             (-1, Some("SIGSEGV"))
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// The runs `execute_settled` makes, counted by the probe itself: a script that keeps
+    /// its count in a file beside it prints `again N` for its first two runs and `settled N`
+    /// after, and the rule repeats a run that printed `again`.
+    #[test]
+    fn a_run_its_rule_does_not_settle_is_made_again_up_to_the_rules_count() {
+        let dir = std::env::temp_dir().join(format!("chard-runsettle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        // `test_script` runs the script once from this process's directory, where it exits
+        // before counting: `execute` runs it in `dir`, beside itself.
+        let probe = crate::compile::test_script(
+            &dir.join("settles"),
+            "[ -e settles ] || exit 0\nn=$(cat count 2>/dev/null || echo 0)\nn=$((n + 1))\n\
+             echo $n > count\nif [ $n -le 2 ]; then echo again $n; else echo settled $n; fi",
+        );
+        let again: fn(&RunRecord) -> bool = |run| run.stdout.starts_with("again");
+        let made = |runs: Option<usize>| {
+            drop(std::fs::remove_file(dir.join("count")));
+            let repeat = runs.map(|runs| Repeat { again, runs });
+            let record = execute_settled(&probe, &dir, Duration::from_secs(10), &[], repeat)
+                .expect("spawn the probe");
+            let count: usize = std::fs::read_to_string(dir.join("count"))
+                .expect("the probe counted its runs")
+                .trim()
+                .parse()
+                .expect("a count");
+            assert_eq!(record.runs(), count, "every run made is in the record");
+            let earlier: Vec<String> = record
+                .earlier_runs
+                .iter()
+                .map(|e| {
+                    assert!(e.exited_cleanly() && e.stderr.is_empty(), "{e:?}");
+                    e.stdout.clone()
+                })
+                .collect();
+            (count, earlier, record.stdout)
+        };
+
+        // The third run settles it, and two more were allowed.
+        let (count, earlier, last) = made(Some(5));
+        assert_eq!((count, last.as_str()), (3, "settled 3"));
+        assert_eq!(earlier, ["again 1", "again 2"]);
+        // The count is a cap: the second run is the last though it settled nothing.
+        let (count, earlier, last) = made(Some(2));
+        assert_eq!((count, last.as_str()), (2, "again 2"));
+        assert_eq!(earlier, ["again 1"]);
+        let (count, earlier, last) = made(Some(1));
+        assert_eq!((count, last.as_str()), (1, "again 1"));
+        assert_eq!(earlier, Vec::<String>::new());
+        // A probe with no rule runs once, whatever it prints.
+        let (count, earlier, last) = made(None);
+        assert_eq!((count, last.as_str()), (1, "again 1"));
+        assert_eq!(earlier, Vec::<String>::new());
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A run whose stream lost its tail is withheld as it stands: the rule is never asked
+    /// about output chard did not read whole.
+    #[test]
+    fn a_run_with_a_cut_stream_is_not_made_again() {
+        let dir = std::env::temp_dir().join(format!("chard-runcut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let probe = crate::compile::test_script(
+            &dir.join("floods"),
+            "[ -e floods ] || exit 0\necho run >> count\n\
+             i=0; while [ $i -lt 2000 ]; do echo again-and-again; i=$((i + 1)); done",
+        );
+        let repeat = Repeat {
+            again: |run| run.stdout.starts_with("again"),
+            runs: 4,
+        };
+        let record = execute_settled(&probe, &dir, Duration::from_secs(10), &[], Some(repeat))
+            .expect("spawn the probe");
+        assert!(record.output_truncated && record.stream_cut().is_some());
+        assert!((repeat.again)(&record), "the rule alone would repeat it");
+        assert_eq!(record.runs(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("count")).expect("the probe counted its runs"),
+            "run\n"
         );
         drop(std::fs::remove_dir_all(&dir));
     }

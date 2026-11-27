@@ -139,6 +139,29 @@ target and runtime selections.
 **Each arm publishes what built it:** its argv, its exit status and, where it ran, its run
 record.
 
+**One run can be chance.** `pac-ret-enforced` overwrites a saved return address with an
+unsigned one and returns through it. A build that signs its returns fails to authenticate that
+address and dies, except where the authentication code the CPU computes for it is zero: an
+unsigned address holds zeros where a signed one holds its code. That run reaches the probe's
+marker, as a build that signs nothing does. The code fills the bits between the address and
+bit 55: 7 bits where addresses have 48, so one signed run in 128 reaches the marker, and 3
+bits where they have 52, so one in 8 does. The kernel draws new keys for each run of a
+program, so the runs are independent.
+
+A run that reaches the marker is therefore made again, in every arm, until one does not or 16
+have. A death by authentication failure reads in any run as it does in the first: present
+unless the CPU is read to lack that fault (`FEAT_FPAC`), since a build that signs nothing never
+dies by one, and withheld where it is. Absent is read only from 16 runs that each reached the
+marker. A signed build gives that once in 2^112 measurements with 7 bits and once in 2^48
+with 3, which is the chance of a wrong `off` that is left. Sixteen was chosen for the 3-bit
+case: it costs a build that signs nothing fifteen more runs of a program that exits at once,
+and leaves less than one wrong `off` in 10^14 measurements. A positive control that reaches
+the marker is held to the same rule, where one run of it withheld the triple. The run
+record's `earlier_runs` holds the runs before the last.
+
+`pac-ret-enforced` is the one probe whose run is made again (`max_runs` in `chard probes`).
+In no other probe does a key the kernel draws for the run decide how the run ends.
+
 **A profile flag the driver refuses is left out of the line.** A compiler older than one flag of
 a profile would otherwise fail every measured build. Before any probe, chard hands the driver
 the profile's whole line over a one-line program. A word a tool refuses on its own stderr is

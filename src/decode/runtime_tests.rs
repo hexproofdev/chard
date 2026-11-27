@@ -20,6 +20,7 @@ fn tavi_run(stdout: &str) -> RunRecord {
         output_truncated: false,
         duration_ms: 1,
         environment: None,
+        earlier_runs: Vec::new(),
     }
 }
 
@@ -220,6 +221,7 @@ fn trap_run(signal: &str) -> RunRecord {
         output_truncated: false,
         duration_ms: 1,
         environment: None,
+        earlier_runs: Vec::new(),
     }
 }
 
@@ -599,6 +601,7 @@ fn flex_run(stdout: &str) -> RunRecord {
         output_truncated: false,
         duration_ms: 1,
         environment: None,
+        earlier_runs: Vec::new(),
     }
 }
 
@@ -797,6 +800,7 @@ fn exited_run(status: i32, stdout: &str) -> RunRecord {
         output_truncated: false,
         duration_ms: 1,
         environment: None,
+        earlier_runs: Vec::new(),
     }
 }
 
@@ -4045,9 +4049,190 @@ fn pac_is_read_from_an_fpac_failure_or_the_marker_reached() {
     for fpac in ["yes", "no", "unread"] {
         let stdout =
             format!("PAC hwcap=yes fpac={fpac}\nPAC return=attempted\nPAC return=hijacked\n");
-        let off = pac_detect(&stdout, 0, None, "");
+        let off = pac_detect_run(&pac_runs(&vec![pac_at_marker(&stdout); PAC_RUNS]));
         assert_eq!(off.outcome, Outcome::Absent, "{fpac}: {}", off.observed);
     }
+}
+
+/// The probe's lines where the return reached the marker, on a machine with PAC and FPAC.
+const PAC_HIJACKED_FPAC: &str =
+    "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked\n";
+
+/// One run of the probe that printed `stdout` and exited 0, as the marker ends it.
+fn pac_at_marker(stdout: &str) -> RunRecord {
+    tavi_run(stdout)
+}
+
+/// One run of the probe that died by an authentication failure during the return.
+fn pac_death_run() -> RunRecord {
+    let mut run = tavi_run(PAC_ATTEMPTED_FPAC);
+    run.exit_status = -1;
+    run.signal = Some("SIGILL".to_owned());
+    run.stderr = PAC_FAULT.to_owned();
+    run
+}
+
+/// `runs` in the order they were made, as `run::execute_settled` records them: the last
+/// run's record, carrying the others.
+fn pac_runs(runs: &[RunRecord]) -> RunRecord {
+    let (last, earlier) = runs.split_last().expect("one run at least");
+    let mut record = last.clone();
+    record.earlier_runs = earlier
+        .iter()
+        .map(|run| crate::run::EarlierRun {
+            exit_status: run.exit_status,
+            signal: run.signal.clone(),
+            stdout: run.stdout.clone(),
+            stderr: run.stderr.clone(),
+            duration_ms: run.duration_ms,
+        })
+        .collect();
+    record
+}
+
+fn pac_detect_run(run: &RunRecord) -> Detection {
+    let macros = BTreeMap::new();
+    detect_pac_ret_enforced(&Evidence {
+        macros: &macros,
+        elf: None,
+        build: None,
+        run: Some(run),
+        workdir: None,
+    })
+}
+
+/// The rule, from first principles: a signed return passes the probe's unsigned address by
+/// chance, so no number of marker runs short of [`PAC_RUNS`] is an `absent`, and one
+/// authentication death is a `present` after any number of them.
+#[test]
+fn pac_off_rests_on_every_run_at_the_marker_and_on_is_one_authentication_death() {
+    let marker = pac_at_marker(PAC_HIJACKED_FPAC);
+    assert_eq!(PAC_RUNS, 16, "the sentences below spell the count out");
+
+    // One run at the marker is what a signed build gives once in 128 runs.
+    for runs in 1..PAC_RUNS {
+        let d = pac_detect_run(&pac_runs(&vec![marker.clone(); runs]));
+        assert_eq!(d.outcome, Outcome::Indeterminate, "{runs}: {}", d.observed);
+        assert!(
+            d.observed.contains(&format!(
+                "in the {runs} run(s) recorded, and an unsigned return is read from 16"
+            )),
+            "{runs}: {}",
+            d.observed
+        );
+    }
+    let off = pac_detect_run(&pac_runs(&vec![marker.clone(); PAC_RUNS]));
+    assert_eq!(off.outcome, Outcome::Absent, "{}", off.observed);
+    assert!(
+        off.observed.contains("in each of 16 runs"),
+        "{}",
+        off.observed
+    );
+
+    // A marker run, then the death: the build signs its returns.
+    for before in [0, 1, 2, PAC_RUNS - 1] {
+        let mut runs = vec![marker.clone(); before];
+        runs.push(pac_death_run());
+        let on = pac_detect_run(&pac_runs(&runs));
+        assert_eq!(on.outcome, Outcome::Present, "{before}: {}", on.observed);
+        assert_eq!(
+            on.observed,
+            pac_detect_run(&pac_death_run()).observed,
+            "{before}: the sentence does not vary with the chance before it"
+        );
+    }
+
+    // Sixteen records are an `absent` only where each is a run at the marker: a death
+    // among the earlier ones is no sequence the runner makes, and nothing is read from it.
+    // Nor from a run that exited 0 without the marker's line.
+    for other in [pac_death_run(), pac_at_marker(PAC_ATTEMPTED_FPAC)] {
+        let mut stray = vec![marker.clone(); PAC_RUNS];
+        stray[3] = other;
+        let d = pac_detect_run(&pac_runs(&stray));
+        assert_eq!(d.outcome, Outcome::Indeterminate, "{}", d.observed);
+        assert!(
+            d.observed
+                .contains("1 of the 16 runs recorded did not reach"),
+            "{}",
+            d.observed
+        );
+    }
+}
+
+/// Which runs the runner makes again: the marker reached on a machine that reports address
+/// authentication, and no other ending.
+#[test]
+fn only_a_marker_run_where_the_kernel_reports_pac_is_made_again() {
+    let again = PAC_REPEAT.again;
+    assert_eq!(PAC_REPEAT.runs, PAC_RUNS);
+    assert!(again(&pac_at_marker(PAC_HIJACKED_FPAC)));
+    for fpac in ["no", "unread"] {
+        let stdout =
+            format!("PAC hwcap=yes fpac={fpac}\nPAC return=attempted\nPAC return=hijacked\n");
+        assert!(again(&pac_at_marker(&stdout)), "{fpac}");
+    }
+    assert!(!again(&pac_death_run()), "a death settles the reading");
+    let without_pac = "PAC hwcap=no fpac=unread\nPAC return=attempted\nPAC return=hijacked\n";
+    assert!(
+        !again(&pac_at_marker(without_pac)),
+        "no run of a machine without PAC is read, so none is repeated"
+    );
+    let mut unclean = pac_at_marker(PAC_HIJACKED_FPAC);
+    unclean.exit_status = 1;
+    assert!(!again(&unclean), "the marker exits 0");
+    for stdout in [
+        // No marker line: the probe exited 0 some other way.
+        "PAC hwcap=yes fpac=yes\nPAC return=attempted\n",
+        "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=returned\n",
+        "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked\nPAC return=returned\n",
+        "PAC hwcap=yes fpac=yes\nPAC return=hijacked\n",
+        "PAC unsupported-arch\n",
+        "",
+    ] {
+        assert!(!again(&pac_at_marker(stdout)), "{stdout:?}");
+    }
+}
+
+/// The triple over recorded runs, each arm's as the runner records it: a positive control
+/// whose first run reached the marker reads `present` from the death that followed, so the
+/// triple discriminates and the measured build's reading is published. The positive arm's
+/// first run alone is what chard 0.2.0 read, as `absent`, and withheld the triple for.
+#[test]
+fn a_marker_run_of_the_positive_control_does_not_withhold_the_triple() {
+    let marker = pac_at_marker(PAC_HIJACKED_FPAC);
+    let positive = pac_detect_run(&pac_runs(&[marker.clone(), pac_death_run()]));
+    let negative = pac_detect_run(&pac_runs(&vec![marker.clone(); PAC_RUNS]));
+    let arm = |detection| crate::report::ArmInput {
+        detection: Some(detection),
+        flags: Vec::new(),
+        overridden: None,
+    };
+    for (measured, verdict) in [
+        (
+            pac_runs(&[marker.clone(), pac_death_run()]),
+            crate::report::Verdict::On,
+        ),
+        (pac_death_run(), crate::report::Verdict::On),
+        (
+            pac_runs(&vec![marker.clone(); PAC_RUNS]),
+            crate::report::Verdict::Off,
+        ),
+    ] {
+        let reading = pac_detect_run(&measured);
+        let (got, controls) =
+            crate::report::decide(&reading, arm(&positive), arm(&negative), None, None);
+        assert!(controls.discriminating(), "{}", reading.observed);
+        assert_eq!(got, verdict, "{}", reading.observed);
+    }
+
+    // The first run of that positive arm, read alone, is no reading of either state, and a
+    // triple around it is withheld: never a `positive-silent` the next run would undo.
+    let alone = pac_detect_run(&marker);
+    assert_eq!(alone.outcome, Outcome::Indeterminate, "{}", alone.observed);
+    let reading = pac_detect_run(&pac_death_run());
+    let (got, controls) = crate::report::decide(&reading, arm(&alone), arm(&negative), None, None);
+    assert!(!controls.discriminating());
+    assert_eq!(got, crate::report::Verdict::ProbeInvalid);
 }
 
 #[test]

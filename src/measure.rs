@@ -509,8 +509,13 @@ impl Driver<'_> {
             // Run only what the witness confirmed: running an unwitnessed artifact would
             // read a program this run cannot show it built.
             if probe.needs_run() && variant.unwitnessed.is_none() {
-                match runner::execute(&artifact, self.workdir, self.timeout, probe.run_environment)
-                {
+                match runner::execute_settled(
+                    &artifact,
+                    self.workdir,
+                    self.timeout,
+                    probe.run_environment,
+                    probe.repeat(),
+                ) {
                     Ok(record) => variant.run = Some(record),
                     // Recorded, not propagated: see `Variant::run_error`.
                     Err(err) => variant.run_error = Some(format!("{err:#}")),
@@ -1354,6 +1359,10 @@ fn publish(observation: &mut Observation, workdir: &Path) {
             .collect();
         published.stdout = publish_text(&record.stdout, workdir);
         published.stderr = publish_text(&record.stderr, workdir);
+        for earlier in &mut published.earlier_runs {
+            earlier.stdout = publish_text(&earlier.stdout, workdir);
+            earlier.stderr = publish_text(&earlier.stderr, workdir);
+        }
         published
     };
     let text = |value: &mut Option<String>| {
@@ -5756,6 +5765,47 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(scrub_compiler_temp_names(line), want, "{line}");
+        }
+    }
+
+    /// A run made again is published as the last run is, on the observation and on an arm:
+    /// the work directory leaves both streams of each.
+    #[test]
+    fn publication_rewrites_the_runs_made_before_the_last() {
+        let workdir = Path::new("/scratch/wd");
+        let probe = some_probe();
+        let ran = || {
+            let mut run = run_printing("loaded /scratch/wd/probe");
+            run.stderr = "/scratch/wd/probe: warning".to_owned();
+            run.earlier_runs = vec![runner::EarlierRun {
+                exit_status: 0,
+                signal: None,
+                stdout: "first /scratch/wd/probe".to_owned(),
+                stderr: "/scratch/wd/probe: first warning".to_owned(),
+                duration_ms: 1,
+            }];
+            run
+        };
+        let mut observation = blank_observation(probe, &probe.checks[0], Verdict::Off);
+        observation.run = Some(ran());
+        let mut controls = controls_with_positive(probe::Outcome::Present);
+        controls.positive.run = Some(ran());
+        observation.controls = Some(controls);
+
+        publish(&mut observation, workdir);
+
+        let arm = observation.controls.as_ref().expect("kept");
+        for run in [observation.run.as_ref(), arm.positive.run.as_ref()] {
+            let run = run.expect("kept");
+            assert_eq!(
+                (run.stdout.as_str(), run.stderr.as_str()),
+                ("loaded probe", "probe: warning")
+            );
+            let earlier = &run.earlier_runs[0];
+            assert_eq!(
+                (earlier.stdout.as_str(), earlier.stderr.as_str()),
+                ("first probe", "probe: first warning")
+            );
         }
     }
 
@@ -15647,6 +15697,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         }
     }
 

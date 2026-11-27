@@ -2639,6 +2639,40 @@
             "type": "string"
           },
           "description": "The complete environment the probe received, name to value: the pins every probe receives and those it declares (`run_environment` in `chard probes`), with no ambient variable. A reader re-deriving a runtime verdict runs the artifact under this map alone."
+        },
+        "earlier_runs": {
+          "type": "array",
+          "description": "The runs of the same artifact made before this one, oldest first, under the same `argv`, `environment` and deadline; absent where one run settled the reading, as it does for every probe but `pac-ret-enforced` (`max_runs` in `chard probes`). There a run that reaches the marker is made again, up to 16 runs: a signed return passes the unsigned address the probe writes once in 128 runs with 48-bit addresses, or once in 8 runs with 52-bit addresses. `off` is read from 16 runs that each reached the marker. A run that died by an authentication failure is read as a first run that died so is, whatever the runs before it: `on` where the CPU raises that fault.",
+          "x-volatile": "Chance decides how many runs a signed build needs. Under --normalize the key is kept only where the last run reached the marker too, as under an `off`, and is absent where the last run settled the reading.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "exit_status",
+              "stdout",
+              "stderr",
+              "duration_ms"
+            ],
+            "properties": {
+              "exit_status": {
+                "type": "integer"
+              },
+              "signal": {
+                "type": "string"
+              },
+              "stdout": {
+                "type": "string"
+              },
+              "stderr": {
+                "type": "string"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "x-volatile": "A timing. 0 under --normalize."
+              }
+            }
+          }
         }
       }
     },

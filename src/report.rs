@@ -16683,6 +16683,8 @@ pub const VOLATILE_FIELDS: &[&str] = &[
     "/properties/run/properties/invocation",
     "/$defs/build_record/properties/duration_ms",
     "/$defs/run_record/properties/duration_ms",
+    "/$defs/run_record/properties/earlier_runs",
+    "/$defs/run_record/properties/earlier_runs/items/properties/duration_ms",
 ];
 
 /// A value a probe prints that differs between two runs of one binary, named by the
@@ -16770,11 +16772,13 @@ pub fn normalize(report: &mut Report) {
     report.run.invocation = normalized_invocation(&report.run.invocation);
     for observation in &mut report.observations {
         mask_volatile_readings(observation);
+        // The probe's rule for running it again, the same in every arm.
+        let repeat = crate::probe::find(&observation.probe).and_then(crate::probe::Probe::repeat);
         if let Some(build) = observation.build.as_mut() {
             build.duration_ms = 0;
         }
         if let Some(run) = observation.run.as_mut() {
-            run.duration_ms = 0;
+            normalize_run(run, repeat);
         }
         if let Some(dump) = observation.evidence.macro_dump.as_mut() {
             dump.duration_ms = 0;
@@ -16791,13 +16795,28 @@ pub fn normalize(report: &mut Report) {
                     build.duration_ms = 0;
                 }
                 if let Some(run) = arm.run.as_mut() {
-                    run.duration_ms = 0;
+                    normalize_run(run, repeat);
                 }
                 if let Some(dump) = arm.macro_dump.as_mut() {
                     dump.duration_ms = 0;
                 }
             }
         }
+    }
+}
+
+/// A run record as [`normalize`] leaves it: no timing, and its earlier runs only where the
+/// last run is one `repeat`, its probe's rule, would make again. Then every run ended that
+/// way, the reading rests on all of them, and the build gives the same record each time.
+/// Where the last run settled the reading, the runs before it were chance, which the next
+/// measurement need not repeat, and nothing is read from them.
+fn normalize_run(run: &mut RunRecord, repeat: Option<crate::run::Repeat>) {
+    run.duration_ms = 0;
+    if !repeat.is_some_and(|rule| (rule.again)(run)) {
+        run.earlier_runs.clear();
+    }
+    for earlier in &mut run.earlier_runs {
+        earlier.duration_ms = 0;
     }
 }
 
@@ -18089,6 +18108,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         };
         let fire = |r: &RunRecord| {
             machine_lacks_pac(check, Some(Outcome::Indeterminate), Some(r), Some(true))
@@ -22306,6 +22326,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         });
         assert_eq!(ran.sufficient_for(Channel::Runtime), Ok(()));
     }
@@ -28244,6 +28265,7 @@ mod tests {
                 output_truncated: false,
                 duration_ms: 1,
                 environment: None,
+                earlier_runs: Vec::new(),
             };
             let macros = BTreeMap::new();
             let detection = crate::decode::runtime::detect_stack_clash(&crate::probe::Evidence {
@@ -28367,7 +28389,7 @@ mod tests {
         // clock agree with the format the schema declares.
         assert_eq!(NORMALIZED_STARTED_UTC.len(), 20);
         assert!(NORMALIZED_STARTED_UTC.ends_with('Z'));
-        assert_eq!(VOLATILE_FIELDS.len(), 5);
+        assert_eq!(VOLATILE_FIELDS.len(), 7);
     }
 
     /// An attestation with a well-formed digest built from `byte`.
@@ -28704,6 +28726,99 @@ mod tests {
             .and_then(|arm| arm.build.as_ref())
             .map(|build| build.duration_ms);
         assert_eq!(duration, Some(0));
+    }
+
+    /// Two measurements of one signed build differ in how many runs reached the marker
+    /// before the death, and two of one unsigned build in nothing: `normalize` drops the
+    /// earlier runs of the first and keeps those of the second, timings blanked, on the
+    /// observation and on an arm alike. What is kept is decided by the probe's own rule
+    /// over the last run, which is what the decoder reads an `absent` from.
+    #[test]
+    fn normalize_keeps_earlier_runs_only_where_the_last_run_is_one_made_again() {
+        let marker = "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked";
+        let earlier = |stdout: &str| crate::run::EarlierRun {
+            exit_status: 0,
+            signal: None,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            duration_ms: 9,
+        };
+        let record = |stdout: &str, signal: Option<&str>, before: usize| RunRecord {
+            argv: vec!["probe".to_owned()],
+            exit_status: if signal.is_some() { -1 } else { 0 },
+            signal: signal.map(ToOwned::to_owned),
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            timed_out: false,
+            deadline_ms: None,
+            output_error: None,
+            output_truncated: false,
+            duration_ms: 9,
+            environment: None,
+            earlier_runs: vec![earlier(marker); before],
+        };
+        let died = "PAC hwcap=yes fpac=yes\nPAC return=attempted";
+        let normalized_as = |probe: &str, measured: RunRecord, positive: RunRecord| {
+            let mut report = identity_fixture();
+            let mut o = with_triple(
+                Verdict::On,
+                Some(Outcome::Present),
+                Some(Outcome::Absent),
+                None,
+                Discrimination::Discriminating,
+            );
+            probe.clone_into(&mut o.probe);
+            o.run = Some(measured);
+            o.controls.as_mut().expect("the triple").positive.run = Some(positive);
+            report.observations.push(o);
+            normalize(&mut report);
+            let o = report.observations.pop().expect("the observation");
+            let positive = o.controls.and_then(|c| c.positive.run);
+            (o.run.expect("the run"), positive.expect("the arm's run"))
+        };
+        let normalized = |measured, positive| normalized_as(PAC_CHECK, measured, positive);
+
+        let (unsigned, signed_arm) =
+            normalized(record(marker, None, 15), record(died, Some("SIGILL"), 2));
+        assert_eq!(unsigned.duration_ms, 0);
+        assert_eq!(
+            unsigned.earlier_runs,
+            vec![
+                crate::run::EarlierRun {
+                    duration_ms: 0,
+                    ..earlier(marker)
+                };
+                15
+            ]
+        );
+        assert_eq!(signed_arm.earlier_runs, Vec::new(), "chance, on an arm");
+
+        // The same signed build, measured twice with other luck, normalizes to one record.
+        let (lucky, _) = normalized(
+            record(died, Some("SIGILL"), 0),
+            record(died, Some("SIGILL"), 0),
+        );
+        let (unlucky, _) = normalized(
+            record(died, Some("SIGILL"), 1),
+            record(died, Some("SIGILL"), 0),
+        );
+        assert_eq!(
+            serde_json::to_value(&lucky).expect("a record"),
+            serde_json::to_value(&unlucky).expect("a record")
+        );
+
+        // The rule is the probe's and asked of the last run: a marker run that did not exit
+        // as the marker exits is not made again, and a probe with no rule keeps nothing.
+        let mut unclean = record(marker, None, 3);
+        unclean.exit_status = 1;
+        let (unclean, _) = normalized(unclean, record(died, Some("SIGILL"), 0));
+        assert_eq!(unclean.earlier_runs, Vec::new());
+        let (other_probe, _) = normalized_as(
+            "stack-clash",
+            record(marker, None, 15),
+            record(died, Some("SIGILL"), 0),
+        );
+        assert_eq!(other_probe.earlier_runs, Vec::new());
     }
 
     #[test]
@@ -29266,6 +29381,7 @@ mod tests {
             output_truncated: truncated,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         };
         let runtime = |check: &str, verdict: Verdict, record, rule: Option<gating_rule::Rule>| {
             let mut o = observation(check, "-f", Channel::Runtime, verdict);
@@ -29628,6 +29744,7 @@ mod tests {
             output_truncated: false,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         });
         o.build = Some(BuildRecord {
             argv: vec!["cc".to_owned()],
@@ -31466,6 +31583,7 @@ mod tests {
             output_truncated: !killed,
             duration_ms: 1,
             environment: None,
+            earlier_runs: Vec::new(),
         };
         let profile = bare();
         for (killed, rule) in [

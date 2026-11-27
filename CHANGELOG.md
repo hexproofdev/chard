@@ -191,6 +191,21 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     object size there and print `object-size=none`, and a run that prints it reads neither
     `on` nor `off`. Under gcc 4.0.3 the four read as under gcc 4.2.4: `unsupported`
     under `flag-unknown-to-driver`, and `fortify-level-ge-2-subobject` `probe-invalid`.
+24. On aarch64, where `pac-ret-enforced` is read, expect `on` for a build that signs its
+    returns in the measurements where 0.2.0 read `off`, and a reading where 0.2.0 read
+    `probe-invalid` under `positive-silent`. The unsigned return address the probe writes
+    passes authentication where the code computed for it is zero, one run in 128 with 48-bit
+    addresses, and 0.2.0 read one run of the measured build and one of the positive control.
+    A run that reaches the probe's marker is now made again, up to 16 runs, which
+    `chard probes` lists as `max_runs`. An authentication failure in any of them reads `on`
+    as before, and `off` is read from 16 runs that each reached the marker. Where the check
+    was withheld it still is, as on a CPU without `FEAT_FPAC` under `cpu-shows-no-fpac`.
+    `earlier_runs`, a new key of a run record, holds the runs before the last: 15 under an
+    `off` and under the negative control, and under an `on` the runs that reached the marker
+    before the failure, most often none. A report 0.2.0 wrote holds one run, so
+    `chard detect` replays its `off`, a positive control that reached the marker and its
+    negative control as `indeterminate`, and exits 1. DESIGN.md gives the chance of a wrong
+    `off` that is left.
 
 ## 0.2.0
 

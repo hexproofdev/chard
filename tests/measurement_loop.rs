@@ -1362,3 +1362,134 @@ exit $status
         );
     }
 }
+
+/// A program that prints what `pac_ret_enforced.c` prints where the return reaches the
+/// marker, on any machine: the lines of a run of the probe built without signing.
+const PAC_STANDIN_AT_MARKER: &str = r#"#include <stdio.h>
+int main(void)
+{
+    puts("PAC hwcap=yes fpac=yes");
+    puts("PAC return=attempted");
+    puts("PAC return=hijacked");
+    return 0;
+}
+"#;
+
+/// A program that reaches the marker on its first run in a directory and on every later
+/// one dies as the probe built with signing does: the fault report of a run of that probe,
+/// then the signal the report names. It counts its runs in a file beside it, and leaves no
+/// core, as the probe does.
+const PAC_STANDIN_MARKER_THEN_DEATH: &str = r#"#include <signal.h>
+#include <stdio.h>
+#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+int main(void)
+{
+    struct rlimit none = {0, 0};
+    long before = 0;
+    FILE *runs = fopen("pac-standin-runs", "a+");
+    if (runs == NULL) {
+        return 3;
+    }
+    fseek(runs, 0, SEEK_END);
+    before = ftell(runs);
+    fputc('x', runs);
+    fclose(runs);
+    puts("PAC hwcap=yes fpac=yes");
+    puts("PAC return=attempted");
+    if (before == 0) {
+        puts("PAC return=hijacked");
+        return 0;
+    }
+    fflush(stdout);
+    fputs("chard-fault-v1 signal=4 code=2 sent=no arch=aarch64 pc=0x4009a4 addr=0x4009a4 "
+          "word=none esr=0x72000000 at-target=no\n", stderr);
+    fflush(stderr);
+    setrlimit(RLIMIT_CORE, &none);
+#ifdef __linux__
+    prctl(PR_SET_DUMPABLE, 0);
+#endif
+    raise(SIGILL);
+    return 4;
+}
+"#;
+
+/// `gather` makes a run of `pac-ret-enforced` again where it reached the marker, in whatever
+/// arm it is asked for: sixteen runs of a build that always reaches it, and two of one whose
+/// second run dies by an authentication failure, which is the positive control that 0.2.0
+/// read `absent` from its first run. The stand-ins are built by the host's compiler and run
+/// by the same call a report's runs are made by.
+#[test]
+fn gather_runs_the_pac_probe_again_where_a_run_reached_the_marker() {
+    if !can_run("that a run of pac-ret-enforced at the marker is made again") {
+        return;
+    }
+    let bare = bare_profile();
+    with_bench(
+        "pac-ret-enforced",
+        "pac-repeat",
+        &bare,
+        |driver, real, _| {
+            let check = &real.checks[0];
+            let standin = |source_name: &'static str, source: &'static str| probe::Probe {
+                id: real.id,
+                title: real.title,
+                lang: real.lang,
+                link_mode: real.link_mode,
+                source_name,
+                source,
+                link_libs: &[],
+                aux_libs: &[],
+                run_environment: &[],
+                checks: real.checks,
+            };
+            let gathered = |probe: &probe::Probe, tag: &str| {
+                std::fs::write(driver.workdir.join(probe.source_name), probe.source)
+                    .expect("writing the stand-in's source");
+                let variant = driver
+                    .gather(probe, &[], tag)
+                    .expect("the stand-in builds on a working toolchain");
+                let outcome = check
+                    .decode(&probe::Evidence {
+                        macros: &variant.macros,
+                        elf: variant.elf.as_ref(),
+                        build: variant.build.as_ref(),
+                        run: variant.run.as_ref(),
+                        workdir: None,
+                    })
+                    .detection
+                    .outcome;
+                (variant.run.expect("the stand-in ran"), outcome)
+            };
+
+            let at_marker = standin("pac_standin_marker.c", PAC_STANDIN_AT_MARKER);
+            let (run, outcome) = gathered(&at_marker, "neg");
+            assert_eq!(run.runs(), 16, "{run:?}");
+            assert!(
+                run.earlier_runs
+                    .iter()
+                    .all(|e| e.exited_cleanly() && e.stdout == run.stdout),
+                "{run:?}"
+            );
+            assert_eq!(outcome, probe::Outcome::Absent);
+
+            let then_death = standin("pac_standin_death.c", PAC_STANDIN_MARKER_THEN_DEATH);
+            let (run, outcome) = gathered(&then_death, "pos");
+            assert_eq!(run.signal.as_deref(), Some("SIGILL"), "{run:?}");
+            assert_eq!(run.runs(), 2, "{run:?}");
+            assert!(
+                run.earlier_runs[0].stdout.ends_with("PAC return=hijacked"),
+                "{run:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(driver.workdir.join("pac-standin-runs"))
+                    .expect("the stand-in counted its runs"),
+                "xx",
+                "the stand-in ran as often as the record says"
+            );
+            assert_eq!(outcome, probe::Outcome::Present);
+        },
+    );
+}

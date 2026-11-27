@@ -2959,6 +2959,96 @@ fn the_schema_marks_exactly_the_fields_normalize_zeroes() {
     );
 }
 
+/// A run record as chard writes it where a run was made again: the last run, and before it
+/// one that exited 0 and one a signal ended. No report this host measures carries the key,
+/// so the record is serialized here and held to the schema's `run_record`.
+#[test]
+fn a_run_record_with_earlier_runs_conforms_to_the_schema() {
+    let earlier = |signal: Option<&str>| chard::run::EarlierRun {
+        exit_status: if signal.is_some() { -1 } else { 0 },
+        signal: signal.map(ToOwned::to_owned),
+        stdout: "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked".to_owned(),
+        stderr: String::new(),
+        duration_ms: 3,
+    };
+    let record = chard::run::RunRecord {
+        argv: vec!["pac-ret-enforced-measured".to_owned()],
+        exit_status: 0,
+        signal: None,
+        stdout: "PAC hwcap=yes fpac=yes\nPAC return=attempted\nPAC return=hijacked".to_owned(),
+        stderr: String::new(),
+        timed_out: false,
+        deadline_ms: Some(5000),
+        output_error: None,
+        output_truncated: false,
+        duration_ms: 3,
+        environment: None,
+        earlier_runs: vec![earlier(None), earlier(Some("SIGILL"))],
+    };
+    let schema = schema();
+    let node = schema
+        .pointer("/$defs/run_record")
+        .expect("the schema defines run_record");
+    let problems = |instance: &Value| {
+        let mut errors = Vec::new();
+        validate(instance, node, &schema, "run", &mut errors);
+        errors
+    };
+    let written = serde_json::to_value(&record).expect("a run record serializes");
+    assert_eq!(
+        written["earlier_runs"].as_array().map(Vec::len),
+        Some(2),
+        "the key is written: {written}"
+    );
+    assert!(
+        written["earlier_runs"][0].get("signal").is_none()
+            && written["earlier_runs"][1]["signal"] == "SIGILL",
+        "a signal is written only where one ended the run: {written}"
+    );
+    assert_eq!(problems(&written), Vec::<String>::new());
+
+    // The schema is the item's shape and not any object: each departure is named.
+    for (what, pointer, value) in [
+        (
+            "a numeric signal",
+            "/earlier_runs/1/signal",
+            serde_json::json!(4),
+        ),
+        (
+            "a textual status",
+            "/earlier_runs/0/exit_status",
+            serde_json::json!("0"),
+        ),
+        (
+            "a negative timing",
+            "/earlier_runs/0/duration_ms",
+            serde_json::json!(-1),
+        ),
+    ] {
+        let mut wrong = written.clone();
+        *wrong.pointer_mut(pointer).expect("the member is written") = value;
+        assert!(!problems(&wrong).is_empty(), "{what} conforms");
+    }
+    for member in ["exit_status", "stdout", "stderr", "duration_ms"] {
+        let mut wrong = written.clone();
+        wrong["earlier_runs"][0]
+            .as_object_mut()
+            .expect("an earlier run is an object")
+            .remove(member);
+        assert!(
+            !problems(&wrong).is_empty(),
+            "an earlier run without {member} conforms"
+        );
+    }
+
+    // A record with no earlier run writes no key, as every report before the key did.
+    let mut alone = record;
+    alone.earlier_runs.clear();
+    let written = serde_json::to_value(&alone).expect("a run record serializes");
+    assert!(written.get("earlier_runs").is_none(), "{written}");
+    assert_eq!(problems(&written), Vec::<String>::new());
+}
+
 #[test]
 fn the_schema_lists_exactly_the_readings_normalize_replaces() {
     let schema = schema();

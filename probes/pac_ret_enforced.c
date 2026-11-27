@@ -41,7 +41,9 @@ __attribute__((noinline)) static void chard_pac_callee(void)
 }
 
 /* Not a leaf, so its return address is saved, signed, in its frame record, which it overwrites
- * with the marker's, unsigned. */
+ * with the marker's, unsigned. A signed return authenticates that address where the code
+ * computed for it is zero, once in 128 runs with 48-bit addresses, so one run at the marker
+ * does not say the build signs nothing: chard runs the probe again (DESIGN.md). */
 __attribute__((noinline)) static void chard_pac_victim(void)
 {
     void **frame;
