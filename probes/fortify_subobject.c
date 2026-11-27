@@ -21,6 +21,7 @@ struct pair {
 
 static struct pair obj;
 
+#if defined(CHARD_HAVE_OBJECT_SIZE)
 /* The shape of glibc's `__fortify_function` before its clang path: the size is asked for
  * inside an always-inline function, of that function's own parameter. */
 static inline __attribute__((__always_inline__, __gnu_inline__, __artificial__)) size_t
@@ -28,6 +29,7 @@ chard_bos1_in_wrapper(char *p)
 {
     return __builtin_object_size(p, 1);
 }
+#endif
 
 /*Which wrapper form the C library compiled into this translation unit, printed beside the sizes so
  *the gating rule reads the library's state rather than infers it. */
@@ -53,12 +55,16 @@ int main(void)
     CHARD_NOT_DUMPABLE;
 
     /* Instrument, not observable: the detector reads none of these fields. */
+#if defined(CHARD_HAVE_OBJECT_SIZE)
     printf("CHARD-BOS main1=%zu main0=%zu wrap1=%zu glibc_wrappers=%d clang_path=%s\n",
            __builtin_object_size(obj.a, 1),
            __builtin_object_size(obj.a, 0),
            chard_bos1_in_wrapper(obj.a),
            CHARD_GLIBC_WRAPPERS,
            CHARD_CLANG_PATH);
+#else
+    printf("object-size=none\n");
+#endif
     /*Flushed for the reason `CHARD_PRINT_REPORT` flushes: the next statement is meant to abort, the
      *harness redirects stdout to a file, and a buffer the abort destroys carries nothing. */
     fflush(stdout);

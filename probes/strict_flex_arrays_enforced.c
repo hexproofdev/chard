@@ -81,6 +81,7 @@ ROW(zero, struct row_zero, tail)
 ROW(flex, struct row_flex, tail)
 #pragma GCC diagnostic pop
 
+#if defined(CHARD_HAVE_OBJECT_SIZE)
 /*The ctrl member's size as the compiler answers it, and through the wrapper form a C library's
  *fortify wrapper takes: `fortify_subobject.c`'s instrument, over an object the compiler can see,
  *since every row's own pointer is laundered and reads `(size_t)-1`. */
@@ -111,6 +112,7 @@ chard_bos1_in_wrapper(char *p)
 {
     return __builtin_object_size(p, 1);
 }
+#endif
 
 #if defined(_BITS_STRING_FORTIFIED_H)
 #define CHARD_GLIBC_WRAPPERS 1
@@ -186,6 +188,7 @@ int main(void)
 #else
     printf("optimize=no\n");
 #endif
+#if defined(CHARD_HAVE_OBJECT_SIZE)
     printf("CHARD-BOS main1=%lu main0=%lu wrap1=%lu glibc_wrappers=%d clang_path=%s\n",
            (unsigned long)__builtin_object_size(witness.head, 1),
            (unsigned long)__builtin_object_size(witness.head, 0),
@@ -198,6 +201,9 @@ int main(void)
            CHARD_OPTIMIZED, (long)__builtin_object_size(bound_two->tail, 1),
            (long)__builtin_object_size(bound_one->tail, 1),
            (long)__builtin_object_size(bound_zero->tail, 1), (int)CHARD_GLIBC_FORTIFY);
+#else
+    printf("object-size=none\n");
+#endif
     /*The C library, where the build shows one with no subobject bound, which is what lets the
      *detector read a silent `ctrl` row as the library's rather than withhold it. musl defines no
      *macro naming itself; its internal `__NEED_*` guards are how `env::detect_libc` identifies it

@@ -130,6 +130,13 @@ pub(crate) fn detect_fortify_runtime(ev: &Evidence<'_>) -> Detection {
              abort is not credited to them)"
         ));
     }
+    // A probe that asked no object size checked none of what its copy rests on.
+    if has_object_size_none(&run.stdout) {
+        return Detection::indeterminate(format!(
+            "{observed} ({OBJECT_SIZE_NONE}: the probe asked no object size, so a copy it \
+             survived is not read as an absence)"
+        ));
+    }
     if run.exited_cleanly() && run.output_contains(PROBE_SURVIVED) {
         return Detection::absent(observed);
     }
@@ -458,6 +465,17 @@ fn unplaced_fill(byte: u8, elf: Option<&ElfFacts>) -> Detection {
     })
 }
 
+/// What a probe prints in place of an object size where `chard_selfreport.h` finds no
+/// `__builtin_object_size` (gcc 4.0, or a profile that restates the compiler's version
+/// macros): `CHARD_HAVE_OBJECT_SIZE`. A run that prints it is withheld by every decoder of
+/// a probe that prints it.
+const OBJECT_SIZE_NONE: &str = "object-size=none";
+
+/// Did the run print [`OBJECT_SIZE_NONE`] as a word of its stdout?
+fn has_object_size_none(stdout: &str) -> bool {
+    stdout.split_whitespace().any(|f| f == OBJECT_SIZE_NONE)
+}
+
 /// Which trailing-array spellings are still treated as flexible members.
 pub(crate) fn detect_strict_flex_arrays(ev: &Evidence<'_>) -> Detection {
     let Some(run) = ev.run else {
@@ -468,6 +486,12 @@ pub(crate) fn detect_strict_flex_arrays(ev: &Evidence<'_>) -> Detection {
             .split_whitespace()
             .find_map(|f| f.strip_prefix(key)?.parse().ok())
     };
+    if has_object_size_none(&run.stdout) {
+        return Detection::indeterminate(format!(
+            "{OBJECT_SIZE_NONE}: the probe asked no __builtin_object_size, so no trailing \
+             array has a size to read"
+        ));
+    }
     let (Some(two), Some(one), Some(zero)) =
         (read("flex-two="), read("flex-one="), read("flex-zero="))
     else {
@@ -728,6 +752,12 @@ pub(crate) fn detect_strict_flex_arrays_enforced(ev: &Evidence<'_>) -> Detection
             "every row was read, and the probe itself ended exit={} signal={:?} rather than \
              exiting 0 after its last row",
             run.exit_status, run.signal
+        ));
+    }
+    if has_object_size_none(&run.stdout) {
+        return Detection::indeterminate(format!(
+            "{OBJECT_SIZE_NONE}: the probe asked no __builtin_object_size, so it printed \
+             neither the bounds nor the witness its rows are read beside"
         ));
     }
     let observed = SFA_ENFORCED_ROWS

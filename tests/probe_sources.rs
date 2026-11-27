@@ -1940,6 +1940,143 @@ fn every_probe_source_builds_in_the_oldest_default_dialect() {
     );
 }
 
+/// The probes that ask an object's size, by id.
+const OBJECT_SIZE_PROBES: &[&str] = &[
+    "fortify-dynamic-object",
+    "fortify-subobject",
+    "strict-flex-arrays",
+    "strict-flex-arrays-enforced",
+];
+
+#[test]
+fn every_probe_that_asks_an_object_size_builds_and_runs_without_the_builtin() {
+    let verifies = "that the probes asking __builtin_object_size build and run without it";
+    if !can_run(verifies) {
+        return;
+    }
+    let asking: BTreeSet<&str> = probe::CORPUS
+        .iter()
+        .filter(|p| p.source.contains("__builtin_object_size"))
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(
+        asking,
+        OBJECT_SIZE_PROBES.iter().copied().collect::<BTreeSet<_>>(),
+        "the probes that ask __builtin_object_size are not the ones this test builds"
+    );
+    // The header as gcc 4.0 leaves it, with no answer to whether the builtin is there, and
+    // the builtin's name made a function nothing defines, so a call the guard missed fails
+    // the link as it failed there.
+    let answer = "define CHARD_HAVE_OBJECT_SIZE 1";
+    let (answers, header): (Vec<&str>, Vec<&str>) = probe::SELFREPORT_HEADER
+        .lines()
+        .partition(|l| l.trim_start_matches(['#', ' ']) == answer);
+    assert_eq!(answers.len(), 2, "the header answers in two places");
+    let work = common::Work::new("probe-sources", "no-object-size");
+    work.write(probe::SELFREPORT_HEADER_NAME, &(header.join("\n") + "\n"));
+    let mut fed = 0usize;
+    for id in OBJECT_SIZE_PROBES {
+        let p = probe::find(id).unwrap_or_else(|| panic!("{id} is in the corpus"));
+        let source = work.write(p.source_name, p.source);
+        let bin = build(
+            &work,
+            &source,
+            id,
+            &[
+                "-std=gnu89",
+                "-D__builtin_object_size=chard_no_object_size_builtin",
+            ],
+        );
+        let out = run(&bin);
+        assert!(
+            text(&out.stdout).lines().any(|l| l == "object-size=none"),
+            "{id} did not say it asked no object size (status {:?}):\n{}",
+            out.status,
+            text(&out.stdout)
+        );
+        fed += 1;
+    }
+    assert_eq!(
+        fed,
+        OBJECT_SIZE_PROBES.len(),
+        "every probe was built and run"
+    );
+
+    // The header as it stands, on the host's compiler, which has the builtin: no probe goes
+    // without it.
+    let host = common::Work::new("probe-sources", "host-object-size");
+    host.write(probe::SELFREPORT_HEADER_NAME, probe::SELFREPORT_HEADER);
+    for id in OBJECT_SIZE_PROBES {
+        let p = probe::find(id).unwrap_or_else(|| panic!("{id} is in the corpus"));
+        let source = host.write(p.source_name, p.source);
+        let out = run(&build(&host, &source, id, &[]));
+        assert!(
+            !text(&out.stdout).lines().any(|l| l == "object-size=none"),
+            "{id} asked no object size on a compiler that has the builtin:\n{}",
+            text(&out.stdout)
+        );
+    }
+}
+
+/// Where the compiler has no `__has_builtin`, the header answers from gcc's version: the
+/// builtin from gcc 4.1 on.
+#[test]
+fn the_header_finds_the_object_size_builtin_from_gcc_4_1() {
+    let verifies = "the header's answer to whether gcc has __builtin_object_size";
+    if !can_run(verifies) {
+        return;
+    }
+    let work = common::Work::new("probe-sources", "object-size-version");
+    work.write(probe::SELFREPORT_HEADER_NAME, probe::SELFREPORT_HEADER);
+    let source = work.write(
+        "answer.c",
+        "#include <stdio.h>\n#include \"chard_selfreport.h\"\n\
+         #if defined(__has_builtin)\nchard_answer=unforged\n\
+         #elif defined(CHARD_HAVE_OBJECT_SIZE)\nchard_answer=yes\n\
+         #else\nchard_answer=no\n#endif\n",
+    );
+    let answer = |flags: &[String]| -> String {
+        let out = Command::new("cc")
+            .args(flags)
+            .args(["-E", "-P", "-Wno-builtin-macro-redefined", "-I"])
+            .arg(work.dir())
+            .arg(&source)
+            .output()
+            .expect("spawning cc");
+        assert!(out.status.success(), "{flags:?}:\n{}", text(&out.stderr));
+        text(&out.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("chard_answer="))
+            .unwrap_or_else(|| panic!("{flags:?}: no answer line"))
+            .to_owned()
+    };
+    let as_gcc = |major: u32, minor: u32| -> Vec<String> {
+        [
+            "-U__has_builtin".to_owned(),
+            "-U__clang__".to_owned(),
+            "-U__GNUC__".to_owned(),
+            format!("-D__GNUC__={major}"),
+            "-U__GNUC_MINOR__".to_owned(),
+            format!("-D__GNUC_MINOR__={minor}"),
+        ]
+        .to_vec()
+    };
+    if answer(&as_gcc(4, 1)) == "unforged" {
+        common::refuse("the host's cc keeps __has_builtin under -U", verifies);
+        return;
+    }
+    let cases = [
+        (3, 4, "no"),
+        (4, 0, "no"),
+        (4, 1, "yes"),
+        (4, 2, "yes"),
+        (9, 5, "yes"),
+    ];
+    for (major, minor, want) in cases {
+        assert_eq!(answer(&as_gcc(major, minor)), want, "gcc {major}.{minor}");
+    }
+}
+
 /// Build one probe source as a toolchain without `retain` would be asked to: `-O2` with
 /// `-ffunction-sections -fdata-sections -Wl,--gc-sections` for a linked probe (the
 /// per-function and per-datum sections are what gives the collector something to drop),

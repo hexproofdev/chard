@@ -755,6 +755,27 @@ fn a_probe_that_printed_no_flex_array_readings_withholds() {
     assert_eq!(unrun.observed, "probe not executed");
 }
 
+#[test]
+fn a_compiler_without_the_object_size_builtin_reads_no_flex_level() {
+    for stdout in [
+        "object-size=none\noptimize=yes\nstorage=declared",
+        "object-size=none\noptimize=no\nstorage=declared",
+    ] {
+        let d = flex_detect(stdout);
+        assert_eq!(
+            d.outcome,
+            Outcome::Indeterminate,
+            "{stdout}: {}",
+            d.observed
+        );
+        assert!(
+            d.observed.contains("no __builtin_object_size"),
+            "{stdout}: {}",
+            d.observed
+        );
+    }
+}
+
 /// A `RunRecord` for a probe that died on a signal with a diagnostic on stderr.
 fn died_run(signal: &str, stderr: &str) -> RunRecord {
     let mut run = trap_run(signal);
@@ -2242,6 +2263,67 @@ fn each_enforced_flex_array_level_is_read_from_the_rows_caught() {
     // A narrower spelling enforced while a wider one is not is no level.
     let impossible = sfa_enforced_detect(&sfa_enforced_run([c, s, c, c, s]));
     assert_eq!(impossible.outcome, Outcome::Indeterminate);
+}
+
+#[test]
+fn a_run_that_asked_no_object_size_reads_no_enforced_level() {
+    let (c, s) = ("caught", "survived");
+    // The last two read `off` and level 3 without the marker, from the rows alone.
+    for (rows, stdout, reads_without) in [
+        (
+            [s, s, s, s, s],
+            "optimize=yes\nobject-size=none\nlibc=?\nrows=5\n",
+            false,
+        ),
+        (
+            [s, s, s, s, s],
+            "optimize=no\nobject-size=none\nlibc=?\nrows=5\n",
+            false,
+        ),
+        (
+            [c, s, s, s, s],
+            "optimize=yes\nobject-size=none\nlibc=?\nrows=5\n",
+            true,
+        ),
+        (
+            [c, c, c, c, s],
+            "optimize=yes\nobject-size=none\nlibc=?\nrows=5\n",
+            true,
+        ),
+    ] {
+        let mut run = sfa_enforced_run(rows);
+        run.stdout = stdout.to_owned();
+        let d = sfa_enforced_detect(&run);
+        assert_eq!(
+            d.outcome,
+            Outcome::Indeterminate,
+            "{rows:?}: {}",
+            d.observed
+        );
+        assert!(
+            d.observed.contains("no __builtin_object_size"),
+            "{rows:?}: {}",
+            d.observed
+        );
+        if reads_without {
+            run.stdout = stdout.replace("object-size=none\n", "");
+            assert_ne!(
+                sfa_enforced_detect(&run).outcome,
+                Outcome::Indeterminate,
+                "{rows:?}: without the marker the case reads, so the marker withholds it"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fortify_run_that_asked_no_object_size_is_no_absence() {
+    let survived = exited_run(0, "object-size=none\nno-check-fired A\n");
+    let d = fortify_runtime_of(&survived);
+    assert_eq!(d.outcome, Outcome::Indeterminate, "{}", d.observed);
+    assert!(d.observed.contains("object-size=none"), "{}", d.observed);
+    let without = exited_run(0, "no-check-fired A\n");
+    assert_eq!(fortify_runtime_of(&without).outcome, Outcome::Absent);
 }
 
 #[test]

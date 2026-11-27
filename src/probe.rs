@@ -5876,13 +5876,37 @@ pub(crate) mod tests {
             )
             .chain(POSITIVE_INPUTS.iter().map(|r| (r.source_name, r.source)))
             .collect();
+        // What the header settles for every probe: a name it undefines before any line
+        // defines it, so no command line gives it.
+        let name_after = |d: &str, directive: &str| -> Option<String> {
+            Some(
+                d.strip_prefix(directive)?
+                    .split_whitespace()
+                    .next()?
+                    .to_owned(),
+            )
+        };
+        let mut first_seen: BTreeMap<String, &str> = BTreeMap::new();
+        for d in directives(SELFREPORT_HEADER) {
+            if let Some(name) = name_after(&d, "undef") {
+                first_seen.entry(name).or_insert("undef");
+            } else if let Some(name) = name_after(&d, "define") {
+                first_seen.entry(name).or_insert("define");
+            }
+        }
+        let header_defines = defines(SELFREPORT_HEADER);
+        let settled: BTreeSet<String> = first_seen
+            .into_iter()
+            .filter(|(name, first)| *first == "undef" && header_defines.contains(name))
+            .map(|(name, _)| name)
+            .collect();
         let mut read = 0usize;
         for (name, source) in &sources {
             let own = defines(source);
             for word in tested(source) {
                 read += 1;
                 assert!(
-                    own.contains(&word),
+                    own.contains(&word) || settled.contains(&word),
                     "{name} tests {word} and does not define it, so only a command line does: \
                      a switch a profile can turn on in the measured build alone"
                 );

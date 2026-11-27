@@ -43,7 +43,9 @@ int main(void)
         return CHARD_EXIT_NO_ALLOCATION;
     }
 
-    /* The precondition, asked of the compiler that built this. */
+    /*The precondition, asked of the compiler that built this. Without the builtin it cannot be
+     *asked, and the decoder withholds the run. */
+#if defined(CHARD_HAVE_OBJECT_SIZE)
     if (__builtin_object_size(dst, 0) != (size_t) -1
         || __builtin_object_size(dst, 1) != (size_t) -1) {
         fprintf(stderr,
@@ -54,6 +56,9 @@ int main(void)
                 (size_t) __builtin_object_size(dst, 1));
         return CHARD_EXIT_OPACITY_LOST;
     }
+#else
+    printf("object-size=none\n");
+#endif
 
 #if defined(CHARD_HAVE_USABLE_SIZE)
     /*The margin's premise: the chunk geometry the header comment describes, and `src` as the

@@ -50,10 +50,14 @@ int main(void) {
 
     /* Each prints its own size when bounded, or the rest of the object when the
      * declaration is being treated as a flexible member. */
+#if defined(CHARD_HAVE_OBJECT_SIZE)
     printf("flex-two=%zd flex-one=%zd flex-zero=%zd\n",
            (ssize_t)__builtin_object_size(two->tail, 1),
            (ssize_t)__builtin_object_size(one->tail, 1),
            (ssize_t)__builtin_object_size(zero->tail, 1));
+#else
+    printf("object-size=none\n");
+#endif
 #ifdef __OPTIMIZE__
     printf("optimize=yes\n");
 #else

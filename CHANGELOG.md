@@ -185,6 +185,12 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     which asks gcc 4.2.4 for the warning. gcc 4.0.3 reads `probe-invalid` as before: it does
     not warn about the probe's unused variable, which the check needs before it reads a build
     with no format warning as one without the protection.
+23. Under a compiler without `__builtin_object_size`, as gcc 4.0, expect
+    `fortify-enforced-dynamic`, `fortify-level-ge-2-subobject`, `strict-flex-arrays` and
+    `strict-flex-arrays-enforced` to read where 0.2.0 read `build-failed`. Their probes ask no
+    object size there and print `object-size=none`, and a run that prints it reads neither
+    `on` nor `off`. Under gcc 4.0.3 the four read as under gcc 4.2.4: `unsupported`
+    under `flag-unknown-to-driver`, and `fortify-level-ge-2-subobject` `probe-invalid`.
 
 ## 0.2.0
 

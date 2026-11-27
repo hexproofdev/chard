@@ -40,6 +40,24 @@
 #include <unistd.h>
 #endif
 
+/* --- whether the compiler answers __builtin_object_size ---------------------- */
+
+/*gcc has it from 4.1; in gcc 4.0 a call to it is an implicit function declaration and the link
+ *fails. A probe that asks an object's size asks only where CHARD_HAVE_OBJECT_SIZE is defined, and
+ *otherwise prints `object-size=none` on stdout. The name is undefined first, so a command line
+ *cannot give it; where the compiler has no __has_builtin, the answer comes from its version
+ *macros, which a command line can restate, and the decoders withhold every run that prints the
+ *marker. This sits above the first entry, after which the header undefines nothing. */
+#undef CHARD_HAVE_OBJECT_SIZE
+#if defined(__has_builtin)
+#  if __has_builtin(__builtin_object_size)
+#    define CHARD_HAVE_OBJECT_SIZE 1
+#  endif
+#elif !defined(__GNUC__) || defined(__clang__) || __GNUC__ > 4 \
+    || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1)
+#  define CHARD_HAVE_OBJECT_SIZE 1
+#endif
+
 #define CHARD_REPORT_MARKER "CHARD-REPORT-V2"
 
 #define CHARD__STR(x) #x
