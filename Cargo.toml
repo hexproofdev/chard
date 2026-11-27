@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "chard"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 # chard is built as a static musl binary and dropped into guest images, so the
 # MSRV floor is about what we can reasonably expect from a build host, not from
