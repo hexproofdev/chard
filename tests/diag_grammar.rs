@@ -70,6 +70,8 @@ const DIAGS: &[Diag] = &[
         gcc: &[
             "format {q}%d{Q} expects argument of type {q}int{Q}, but argument 2 has type \
              {q}long long int{Q}",
+            // gcc 4.4 and earlier.
+            "format {q}%d{Q} expects type {q}int{Q}, but argument 2 has type {q}long long int{Q}",
         ],
         clang: &["format specifies type {q}int{Q} but the argument has type {q}long long{Q}"],
     },

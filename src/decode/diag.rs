@@ -417,7 +417,15 @@ const WARN_ALL_NEEDLES: &[&str] = &["chard_wall_dead_label"];
 /// gcc 8 and later and clang say `different sign`; gcc 7 and earlier say `comparison between
 /// signed and unsigned integer expressions`.
 const WARN_EXTRA_NEEDLES: &[&str] = &["different sign", "between signed and unsigned"];
-const WARN_FORMAT_NEEDLES: &[&str] = &["expects argument of type", "format specifies type"];
+/// gcc 4.6 and later say `'%d' expects argument of type 'int'`, clang `format specifies
+/// type`, and gcc 4.0 to 4.4 `'%d' expects type 'int'`, which is matched with the quotes
+/// around it in either of gcc's quote styles.
+const WARN_FORMAT_NEEDLES: &[&str] = &[
+    "expects argument of type",
+    "format specifies type",
+    "' expects type '",
+    "\u{2019} expects type \u{2018}",
+];
 const FORMAT_NONLITERAL_NEEDLES: &[&str] = &["not a string literal"];
 const FORMAT_SECURITY_NEEDLES: &[&str] = &["not a string literal"];
 /// gcc 8 and later say `may change value`, gcc 7 and earlier `may alter its value`.

@@ -16233,3 +16233,62 @@ fn gcc_4_8_5s_wording_of_the_conversion_and_sign_compare_warnings_is_read() {
         );
     }
 }
+
+/// gcc 4.4.3's stderr for the format probe, written by a driver that builds with the host's
+/// `cc` and prints nothing of its own: the warning unless `-Wno-format` is the last of its
+/// pair, as that gcc had `-Wformat` on by default, and the canary in every compile. Lines
+/// carry no column and no option tag, as that gcc printed them. With `fmt=0` first it is
+/// gcc 4.2.4, which warns only under `-Wformat`.
+const GCC_4_4_3_FORMAT_WORDING: &str = r#"fmt=1; src=
+for a in "$@"; do
+  case "$a" in
+    -E|-dM) exec "$REAL" "$@" ;;
+    -Wformat) fmt=1 ;;
+    -Wno-format) fmt=0 ;;
+    *warn_format.c) src=format ;;
+  esac
+done
+[ -n "$src" ] || exec "$REAL" "$@"
+"$REAL" "$@" 2>/dev/null || exit $?
+printf '%s\n' "warn_format.c: In function 'main':" >&2
+if [ "$fmt" = 1 ]; then
+  printf '%s\n' "warn_format.c:23: warning: format '%d' expects type 'int', but argument 2 has type 'long long int'" >&2
+fi
+printf '%s\n' "warn_format.c:19: warning: unused variable 'chard_canary_unused'" >&2"#;
+
+#[test]
+fn gcc_4_4_3s_wording_of_the_format_warning_is_read() {
+    if !can_run("that gcc 4.4 and earlier's wording of -Wformat is read") {
+        return;
+    }
+    for (gcc, script, verdict) in [
+        ("4.4.3", GCC_4_4_3_FORMAT_WORDING.to_owned(), "on"),
+        (
+            "4.2.4",
+            GCC_4_4_3_FORMAT_WORDING.replacen("fmt=1;", "fmt=0;", 1),
+            "off",
+        ),
+    ] {
+        let work = common::Work::new("fakedriver", &format!("gcc-{gcc}-format-wording"));
+        let driver = fake_driver(work.dir(), &script);
+        let report = measure(
+            &driver,
+            work.dir(),
+            &["--profile", "bare", "--probe", "warn-format"],
+        );
+        assert_schema_valid("gcc 4.4 wording", &report);
+        let check = "format-mismatch-warned";
+        let (cell, rule) = cell_and_rule(&report, check);
+        assert_eq!(rule, None, "{gcc}: {cell}");
+        assert_eq!(cell["verdict"], verdict, "{gcc}: {}", cell["controls"]);
+        assert_eq!(cell["controls"]["positive"]["outcome"], "present", "{gcc}");
+        assert_eq!(cell["controls"]["negative"]["outcome"], "absent", "{gcc}");
+        assert!(
+            cell["controls"]["positive"]["build"]["stderr"]
+                .as_str()
+                .is_some_and(|s| s.contains("'%d' expects type 'int'")),
+            "{gcc}: the positive arm did not carry the old wording: {}",
+            cell["controls"]["positive"]
+        );
+    }
+}

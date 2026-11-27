@@ -179,6 +179,12 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `stack-clash-guard-page` to read `unsupported` under `flag-unknown-to-driver` where 0.2.0
     read `build-failed`. The probe used `ULLONG_MAX`, which those C libraries define only for
     C99, and those compilers compile gnu89 by default.
+22. Under gcc 4.4 and earlier, expect `format-mismatch-warned` to read where 0.2.0 read
+    `probe-invalid`: that gcc's wording of the warning, `'%d' expects type 'int'`, is read.
+    Under `bare`, gcc 4.4.3 reads `on` and gcc 4.2.4 `off`; `openssf-tldr` passes `-Wformat`,
+    which asks gcc 4.2.4 for the warning. gcc 4.0.3 reads `probe-invalid` as before: it does
+    not warn about the probe's unused variable, which the check needs before it reads a build
+    with no format warning as one without the protection.
 
 ## 0.2.0
 
