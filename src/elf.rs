@@ -84,6 +84,12 @@ const SHN_LORESERVE: u16 = 0xff00;
 const SHF_ALLOC: u64 = 0x2;
 /// The section holds instructions.
 const SHF_EXECINSTR: u64 = 0x4;
+/// The section's stored bytes are a compression header and a compressed stream, not the
+/// contents its name promises. elfutils' `eu-elfcompress` compresses any section named to
+/// it that is not allocated. The reader holds no decompressor: the section-name table and
+/// the sections found by name are recorded `unread` where they carry the flag
+/// ([`section_name_table`], [`Elf::text_section`], [`Elf::dyn_strtab_by_name`]).
+const SHF_COMPRESSED: u64 = 0x800;
 /// The build-id note, which Fedora's GNU ld places in the code segment under
 /// `-z separate-code`; see [`ElfFacts::data_in_code_pages`].
 const BUILD_ID_SECTION: &str = ".note.gnu.build-id";
@@ -1494,6 +1500,12 @@ fn section_name_table(shdrs: &[Shdr], shstrndx: u32) -> Result<&Shdr, String> {
             candidate.sh_type
         ));
     }
+    if candidate.sh_flags & SHF_COMPRESSED != 0 {
+        return Err(format!(
+            "e_shstrndx {shstrndx} names a section that is compressed (SHF_COMPRESSED) and \
+             was not decompressed"
+        ));
+    }
     Ok(candidate)
 }
 
@@ -1627,11 +1639,13 @@ pub enum ElfTable {
     SectionHeaders,
     /// The section-name string table, which everything reached by name goes through, and
     /// the named sections read as text (`.chard.report`, `.GCC.command.line`) when one is
-    /// listed and not held.
+    /// listed and not held. The name table and each of the two sections are also recorded
+    /// where compressed (`SHF_COMPRESSED`).
     SectionNames,
     /// `.dynamic`, by section or by `PT_DYNAMIC`.
     Dynamic,
-    /// The dynamic string table: `DT_NEEDED`, `DT_RPATH` and `DT_RUNPATH` strings.
+    /// The dynamic string table: `DT_NEEDED`, `DT_RPATH` and `DT_RUNPATH` strings. Recorded
+    /// too where the table is `.dynstr` found by name and compressed (`SHF_COMPRESSED`).
     /// Spelt `dynstr` in the report, as the section is; the container's kebab-case would
     /// hyphenate it, and `as_str` is held to the serialized form by a test.
     #[serde(rename = "dynstr")]
@@ -2585,25 +2599,48 @@ impl<'a> Elf<'a> {
             .any(|t| t.table == ElfTable::SectionNames)
     }
 
-    /// The text of section `name`, NULs as newlines, trimmed. Empty when the section is
-    /// absent, and when its name table could not be read, which `parse` has already
-    /// recorded as a `SectionNames` entry.
-    fn section_text(&self, name: &str, truncations: &mut Vec<Truncation>) -> String {
-        let Some(sh) = self.section_by_name(name) else {
-            return String::new();
-        };
-        let bytes = match self.section_bytes(sh) {
-            Ok(bytes) => bytes,
+    /// The bytes of section `name` for a read as text, or `None` where no section has the
+    /// name. Where a section has the name and the file does not hold its bytes, or it is
+    /// compressed ([`SHF_COMPRESSED`]) and its stored bytes are not its text, `None` beside
+    /// an `unread` entry on `table` headed by the name.
+    fn text_section(
+        &self,
+        name: &str,
+        table: ElfTable,
+        truncations: &mut Vec<Truncation>,
+    ) -> Option<&'a [u8]> {
+        let sh = self.section_by_name(name)?;
+        if sh.sh_flags & SHF_COMPRESSED != 0 {
+            truncations.push(Truncation::unread(
+                table,
+                format!(
+                    "{name}: {:#x}+{:#x} is compressed (SHF_COMPRESSED) and was not decompressed",
+                    sh.sh_offset, sh.sh_size
+                ),
+            ));
+            return None;
+        }
+        match self.section_bytes(sh) {
+            Ok(bytes) => Some(bytes),
             Err(why) => {
                 truncations.push(Truncation::unread(
-                    ElfTable::SectionNames,
+                    table,
                     format!(
                         "{name}: {:#x}+{:#x} could not be read ({why:#})",
                         sh.sh_offset, sh.sh_size
                     ),
                 ));
-                return String::new();
+                None
             }
+        }
+    }
+
+    /// The text of section `name`, NULs as newlines, trimmed. Empty when the section is
+    /// absent, when its name table could not be read, which `parse` has already recorded
+    /// as a `SectionNames` entry, and when [`Self::text_section`] records it unread.
+    fn section_text(&self, name: &str, truncations: &mut Vec<Truncation>) -> String {
+        let Some(bytes) = self.text_section(name, ElfTable::SectionNames, truncations) else {
+            return String::new();
         };
         String::from_utf8_lossy(bytes)
             .replace('\0', "\n")
@@ -2612,7 +2649,8 @@ impl<'a> Elf<'a> {
     }
 
     /// The NUL-separated strings of section `name`: trimmed, non-empty, first occurrence
-    /// kept, file order preserved. Empty when the section is absent.
+    /// kept, file order preserved. Empty when the section is absent, and beside a `Comment`
+    /// entry when it could not be looked up or [`Self::text_section`] records it unread.
     fn section_lines(&self, name: &str, truncations: &mut Vec<Truncation>) -> Vec<String> {
         let unlisted = if self.shdrs.is_empty() {
             Some("no section-header table")
@@ -2628,21 +2666,8 @@ impl<'a> Elf<'a> {
             ));
             return Vec::new();
         }
-        let Some(sh) = self.section_by_name(name) else {
+        let Some(bytes) = self.text_section(name, ElfTable::Comment, truncations) else {
             return Vec::new();
-        };
-        let bytes = match self.section_bytes(sh) {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                truncations.push(Truncation::unread(
-                    ElfTable::Comment,
-                    format!(
-                        "{name}: {:#x}+{:#x} could not be read ({why:#})",
-                        sh.sh_offset, sh.sh_size
-                    ),
-                ));
-                return Vec::new();
-            }
         };
         // A repeat is found in a set, not by a scan of the lines kept, which is quadratic
         // in the lines: a section of `N` one-byte lines would scan `N x N / 2`.
@@ -2882,7 +2907,8 @@ impl<'a> Elf<'a> {
 
     /// `.dynstr` by name, for a dynamic table whose `DT_STRTAB` lies in no `PT_LOAD` or
     /// that carries no `DT_STRTAB` at all, or `None` beside a `dynstr` record where the
-    /// section cannot be found and an entry names a string through it.
+    /// section cannot be found and an entry names a string through it, or is found
+    /// compressed ([`SHF_COMPRESSED`]).
     fn dyn_strtab_by_name(
         &self,
         dyn_entries: &[(i64, u64)],
@@ -2890,6 +2916,16 @@ impl<'a> Elf<'a> {
         trunc: &mut Vec<Truncation>,
     ) -> Option<(u64, u64)> {
         if let Some(sh) = self.section_by_name(".dynstr") {
+            if sh.sh_flags & SHF_COMPRESSED != 0 {
+                trunc.push(Truncation::unread(
+                    ElfTable::DynStr,
+                    format!(
+                        ".dynstr: {:#x}+{:#x} is compressed (SHF_COMPRESSED) and was not decompressed",
+                        sh.sh_offset, sh.sh_size
+                    ),
+                ));
+                return None;
+            }
             return Some((sh.sh_offset, sh.sh_size));
         }
         let named: Vec<&str> = dyn_entries

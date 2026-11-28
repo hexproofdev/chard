@@ -245,6 +245,18 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `-Wl,-z,norelro` does under GNU ld 2.47, the check reads `probe-invalid` as before.
     `measure --fail-on-missing` no longer names the cell among the checks not settled. No
     other check moves.
+29. Where an artifact stores `.comment`, `.GCC.command.line`, `.chard.report` or its
+    section-name table compressed (`SHF_COMPRESSED`, as `eu-elfcompress --name` leaves a
+    section that is not allocated), expect an `unread` entry in the artifact's `truncations`
+    and nothing read from the section, where 0.2.0 read the compressed bytes as the
+    section's contents and recorded nothing. chard does not decompress. A compressed
+    `.comment` is recorded under `comment`, and `toolchain.linker.artifact` leaves the
+    artifact uncounted, where 0.2.0 could miss a linker's line in it. The other three are
+    recorded under `section-names`, and each check that declares that table is withheld
+    under `artifact-unreadable`; a compressed name table leaves `.comment` unread too. A
+    compressed `.dynstr` is recorded `unread` under `dynstr` where it is found by name,
+    which is where no `DT_STRTAB` lies in a `PT_LOAD` segment. A symbol table, its string
+    table and a relocation section are read as stored, compressed or not.
 
 ## 0.2.0
 

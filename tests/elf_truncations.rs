@@ -26,9 +26,9 @@ use chard::report;
 use elf_builder::{
     BindNow, Content, Covers, DF_1_NOW, DT_FLAGS_1, DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_STRSZ,
     DT_STRTAB, DT_SYMTAB, DynValue, ET_DYN, Linked, Object, PF_R, PF_W, PF_X, PT_DYNAMIC,
-    PT_GNU_STACK, PT_LOAD, PT_NOTE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_DYNAMIC, SHT_DYNSYM,
-    SHT_PROGBITS, SHT_RELA, Section, Segment, Symbol, generate::Spec, linked_default,
-    relocatable_with_code_relocation,
+    PT_GNU_STACK, PT_LOAD, PT_NOTE, SHF_ALLOC, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE,
+    SHT_DYNAMIC, SHT_DYNSYM, SHT_PROGBITS, SHT_RELA, Section, Segment, Symbol, generate::Spec,
+    linked_default, relocatable_with_code_relocation,
 };
 
 /// The ELF64 record sizes the patches step by.
@@ -2556,6 +2556,293 @@ fn a_stripped_object_withholds_the_checks_that_read_the_self_report() {
         "the withheld checks are not the seven the comment above lists"
     );
     assert!(elf_static > 0, "no elf-static check was examined");
+}
+
+/// The gABI's flag for a section stored compressed, and its type word for zlib.
+const SHF_COMPRESSED: u64 = 0x800;
+const ELFCOMPRESS_ZLIB: u32 = 1;
+
+/// `text` as an ELF64 little-endian compressed section stores it: an `Elf64_Chdr` (the
+/// type, a reserved word, the text's size and its alignment) and a zlib stream. The stream
+/// is one stored block, which RFC 1951 lets a compressor write for any input, so the
+/// text's own bytes are in the section and a reader that took them as stored would find
+/// its lines.
+fn zlib_section(text: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(text.len()).expect("one stored block holds the text");
+    let (mut low, mut high) = (1u32, 0u32);
+    for byte in text {
+        low = (low + u32::from(*byte)) % 65_521;
+        high = (high + low) % 65_521;
+    }
+    let mut out = Vec::new();
+    out.extend(ELFCOMPRESS_ZLIB.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(u64::from(len).to_le_bytes());
+    out.extend(1u64.to_le_bytes());
+    // The zlib header, then the header of a last block that is stored.
+    out.extend([0x78, 0x01, 0x01]);
+    out.extend(len.to_le_bytes());
+    out.extend((!len).to_le_bytes());
+    out.extend(text);
+    // Adler-32 of the text, most significant byte first.
+    out.extend((high << 16 | low).to_be_bytes());
+    out
+}
+
+/// The sections the reader takes as text, the flags each carries and what each holds here.
+/// gcc writes the first two as mergeable strings, so compressed they carry three flags.
+const TEXT_HELD: [(&str, u64, &[u8]); 3] = [
+    (
+        ".comment",
+        SHF_MERGE | SHF_STRINGS,
+        b"GCC: (GNU) 16.2.1\0Linker: LLD 22.1.8\0",
+    ),
+    (
+        ".GCC.command.line",
+        SHF_MERGE | SHF_STRINGS,
+        b"-O2\0-fstack-protector-strong\0",
+    ),
+    (".chard.report", 0, b"_FORTIFY_IMPL=fortify-headers\0"),
+];
+
+/// The base object with the [`TEXT_HELD`] sections, the one named `compressed` stored as
+/// [`zlib_section`] stores it and flagged `SHF_COMPRESSED` beside its own flags.
+fn with_text_sections(compressed: Option<&str>) -> Vec<u8> {
+    let mut object = base();
+    for (name, flags, text) in TEXT_HELD {
+        let packed = compressed == Some(name);
+        object.sections.push(Section {
+            name,
+            sh_type: SHT_PROGBITS,
+            flags: if packed {
+                flags | SHF_COMPRESSED
+            } else {
+                flags
+            },
+            addralign: 1,
+            entsize: u64::from(flags & SHF_MERGE != 0),
+            link: None,
+            info: 0,
+            content: Content::Bytes(if packed {
+                zlib_section(text)
+            } else {
+                text.to_vec()
+            }),
+        });
+    }
+    let mut d = object.build();
+    size_probe_function(&mut d);
+    size_entry_functions(&mut d);
+    d
+}
+
+/// What the reader took from each [`TEXT_HELD`] section, lines joined by a newline.
+fn text_read(f: &ElfFacts) -> [(&'static str, String); 3] {
+    [
+        (".comment", f.comment.join("\n")),
+        (".GCC.command.line", f.recorded_command_line.clone()),
+        (".chard.report", f.self_report.clone()),
+    ]
+}
+
+#[test]
+fn a_compressed_text_section_is_recorded_unread_and_nothing_is_read_from_it() {
+    let whole_facts = facts(&with_text_sections(None));
+    assert_eq!(
+        text_read(&whole_facts),
+        [
+            (
+                ".comment",
+                "GCC: (GNU) 16.2.1\nLinker: LLD 22.1.8".to_owned()
+            ),
+            (
+                ".GCC.command.line",
+                "-O2\n-fstack-protector-strong".to_owned()
+            ),
+            (".chard.report", "_FORTIFY_IMPL=fortify-headers".to_owned()),
+        ],
+        "the control reads each section's text"
+    );
+    assert!(
+        whole_facts.truncations.is_empty(),
+        "{:?}",
+        whole_facts.truncations
+    );
+
+    for (name, _, _) in TEXT_HELD {
+        let cut = facts(&with_text_sections(Some(name)));
+        let table = if name == ".comment" {
+            ElfTable::Comment
+        } else {
+            ElfTable::SectionNames
+        };
+        assert_eq!(
+            cut.truncations.len(),
+            1,
+            "{name}: one section, one record: {:?}",
+            cut.truncations
+        );
+        let record = &cut.truncations[0];
+        assert_eq!(
+            (record.table, record.kind),
+            (table, elf::TruncationKind::Unread),
+            "{name}: {record:?}"
+        );
+        assert!(
+            record.detail.starts_with(&format!("{name}: "))
+                && record.detail.contains("SHF_COMPRESSED"),
+            "{name}: the record names the section and the flag: {}",
+            record.detail
+        );
+        assert!(
+            cut.sections.iter().any(|s| s == name),
+            "{name}: still listed among {:?}",
+            cut.sections
+        );
+        for ((section, now), (_, before)) in
+            text_read(&cut).into_iter().zip(text_read(&whole_facts))
+        {
+            if section == name {
+                assert!(
+                    now.is_empty(),
+                    "{name}: read from its stored bytes: {now:?}"
+                );
+            } else {
+                assert_eq!(now, before, "{name}: {section} is read as before");
+            }
+        }
+        assert_eq!(
+            cut.comment_truncation().is_some(),
+            name == ".comment",
+            "{name}: {:?}",
+            cut.truncations
+        );
+        if name == ".chard.report" {
+            match report::self_report_entries(&cut) {
+                Err(report::SelfReportAbsence::Unread { detail }) => {
+                    assert_eq!(detail, record.detail);
+                }
+                other => panic!("a compressed report reads as unread, not {other:?}"),
+            }
+        }
+        // No check declares `comment`: `toolchain::artifact_agreement` reads it.
+        assert_eq!(
+            withheld_naming(name, table, &cut) > 0,
+            table == ElfTable::SectionNames,
+            "{name}: the checks withheld"
+        );
+    }
+}
+
+/// How many checks `cut` withholds: every check that declares `table` and none that does
+/// not, each under `artifact-unreadable` with a reason naming section `name`.
+fn withheld_naming(name: &str, table: ElfTable, cut: &ElfFacts) -> usize {
+    let mut withheld = 0usize;
+    for check in CORPUS.iter().flat_map(|p| p.checks.iter()) {
+        let gated = report::truncation_limitation(check, Some(cut));
+        assert_eq!(
+            gated.is_some(),
+            check.reads().contains(&table),
+            "{name}: {} is gated={} while it reads {:?}",
+            check.id,
+            gated.is_some(),
+            check.reads()
+        );
+        if let Some(gating) = gated {
+            assert_eq!(gating.rule, report::gating_rule::ARTIFACT_UNREADABLE);
+            assert!(
+                gating.reason.contains(name),
+                "{name}: {}: the reason names the section: {}",
+                check.id,
+                gating.reason
+            );
+            withheld += 1;
+        }
+    }
+    withheld
+}
+
+#[test]
+fn a_compressed_section_name_table_names_no_section() {
+    // The flag on the header `e_shstrndx` names, alone as `eu-elfcompress` leaves it and
+    // beside another flag: the reader refuses the table on the bit and reads none of its
+    // bytes, so the bytes are left as they were.
+    for beside in [0, SHF_STRINGS] {
+        let mut d = with_text_sections(None);
+        let shstrndx = usize::from(u16::from_le_bytes([d[62], d[63]]));
+        let shoff = usize::try_from(le_u64(&d[40..48])).expect("a fixture offset fits in usize");
+        let flags = shoff + shstrndx * SHDR_SIZE + 8;
+        let set = le_u64(&d[flags..flags + 8]) | SHF_COMPRESSED | beside;
+        d[flags..flags + 8].copy_from_slice(&set.to_le_bytes());
+
+        let cut = facts(&d);
+        assert!(cut.sections.is_empty(), "{:?}", cut.sections);
+        for (section, read) in text_read(&cut) {
+            assert!(read.is_empty(), "{section}: {read:?}");
+        }
+        let names = cut
+            .unread(&[ElfTable::SectionNames])
+            .expect("the name table is recorded unread");
+        assert!(
+            names.detail.contains("SHF_COMPRESSED"),
+            "the record names the flag: {}",
+            names.detail
+        );
+        assert!(
+            cut.comment_truncation().is_some(),
+            "a comment that could not be looked up is recorded: {:?}",
+            cut.truncations
+        );
+    }
+}
+
+#[test]
+fn a_compressed_dynstr_found_by_name_is_recorded_unread_and_names_no_string() {
+    // `DT_STRTAB` at an address no `PT_LOAD` maps, so the table is `.dynstr` by name.
+    let mut d = whole();
+    patch_dynamic_entry(&mut d, DT_STRTAB, |entry| {
+        entry[8..16].copy_from_slice(&0x10u64.to_le_bytes());
+    });
+    let by_name = facts(&d);
+    // The strings `base` adds: a library after the builder's own, and a search path.
+    assert_eq!(
+        by_name.needed.last().map(String::as_str),
+        Some("libm.so.6"),
+        "the control reads by name: {:?}",
+        by_name.needed
+    );
+    assert_eq!(by_name.rpath, ["/opt/chard/lib"]);
+    assert!(
+        by_name.unread(&[ElfTable::DynStr]).is_none(),
+        "{:?}",
+        by_name.truncations
+    );
+
+    // The flag alone: the reader refuses the section on it and reads none of its bytes.
+    let shoff = usize::try_from(le_u64(&d[40..48])).expect("a fixture offset fits in usize");
+    let flags = shoff + section_index(".dynstr") * SHDR_SIZE + 8;
+    let set = le_u64(&d[flags..flags + 8]) | SHF_COMPRESSED;
+    d[flags..flags + 8].copy_from_slice(&set.to_le_bytes());
+    let cut = facts(&d);
+    assert!(
+        cut.needed.is_empty() && cut.rpath.is_empty() && cut.runpath.is_empty(),
+        "read through a compressed table: {:?} {:?} {:?}",
+        cut.needed,
+        cut.rpath,
+        cut.runpath
+    );
+    let records: Vec<&elf::Truncation> = cut
+        .truncations
+        .iter()
+        .filter(|t| t.table == ElfTable::DynStr)
+        .collect();
+    assert_eq!(records.len(), 1, "one table, one record: {records:?}");
+    assert_eq!(records[0].kind, elf::TruncationKind::Unread);
+    assert!(
+        records[0].detail.starts_with(".dynstr: ") && records[0].detail.contains("SHF_COMPRESSED"),
+        "the record names the section and the flag: {}",
+        records[0].detail
+    );
 }
 
 /// How many objects the truncation property draws by default, and how many cuts each.

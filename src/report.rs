@@ -4517,7 +4517,7 @@ pub fn self_report_entries(elf: &ElfFacts) -> Result<BTreeMap<String, String>, S
         t.table == crate::elf::ElfTable::SectionNames
             && t.kind == crate::elf::TruncationKind::Unread
     };
-    // The reader names a cut section at the head of its entry (`elf::Elf::section_text`),
+    // The reader names a cut section at the head of its entry (`elf::Elf::text_section`),
     // which `elf::tests::a_cut_self_report_is_named_at_the_head_of_its_entry` holds.
     if let Some(cut) = elf
         .truncations
