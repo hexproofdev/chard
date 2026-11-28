@@ -36,7 +36,9 @@
  * maintenance there (the launders around it keep the copy), so on x86_64 the call is left
  * out where the compiler does not know it:
  * clang 3.4 (Ubuntu 14.04) rejected it as an unknown builtin, and the probe did not build
- * (measured 2026-10-07). gcc has had it since 4.3, before `__has_builtin`.
+ * (measured 2026-10-07). gcc has had it since 4.3, before `__has_builtin`, so where the
+ * compiler has no `__has_builtin` the call is made from gcc 4.3 on: gcc 4.2.4 and 4.0.3
+ * have no such builtin, and the probe did not link there (measured 2026-11-27).
  *
  * Each payload starts with its architecture's landing pad (`endbr64`, `bti c`), so an
  * indirect-branch enforcement that some day covers this page does not turn an
@@ -84,7 +86,7 @@ static const uint32_t payload[] = {
 #if __has_builtin(__builtin___clear_cache)
 #define NXRT_CLEAR_CACHE 1
 #endif
-#elif defined(__GNUC__)
+#elif defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))
 #define NXRT_CLEAR_CACHE 1
 #endif
 

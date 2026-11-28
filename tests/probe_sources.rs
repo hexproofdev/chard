@@ -2077,6 +2077,69 @@ fn the_header_finds_the_object_size_builtin_from_gcc_4_1() {
     }
 }
 
+/// `cc -E -P` of a probe written into `work` with its header, under `flags`.
+fn preprocessed(work: &common::Work, source: &Path, flags: &[String]) -> String {
+    let out = Command::new("cc")
+        .args(flags)
+        .args(["-E", "-P", "-Wno-builtin-macro-redefined", "-I"])
+        .arg(work.dir())
+        .arg(source)
+        .output()
+        .expect("spawning cc");
+    assert!(out.status.success(), "{flags:?}:\n{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+/// The version macros of a gcc with no `__has_builtin`, as a command line restates them.
+fn as_old_gcc(major: u32, minor: u32) -> Vec<String> {
+    vec![
+        "-U__has_builtin".to_owned(),
+        "-U__clang__".to_owned(),
+        "-U__GNUC__".to_owned(),
+        format!("-D__GNUC__={major}"),
+        "-U__GNUC_MINOR__".to_owned(),
+        format!("-D__GNUC_MINOR__={minor}"),
+    ]
+}
+
+/// Where the compiler has no `__has_builtin`, the stack-execution probe calls
+/// `__builtin___clear_cache` on x86_64 from gcc 4.3 on, which has it; gcc 4.2.4 and 4.0.3 do
+/// not, and a call there fails the link.
+#[test]
+fn the_stack_exec_probe_clears_the_cache_from_gcc_4_3() {
+    let verifies = "the stack-execution probe's answer to whether gcc has __builtin___clear_cache";
+    if !can_run(verifies) {
+        return;
+    }
+    if std::env::consts::ARCH != "x86_64" {
+        // Elsewhere the probe always calls it.
+        common::refuse("the call is left out on x86_64 alone", verifies);
+        return;
+    }
+    let p = probe::find("stack-exec-runtime").expect("stack-exec-runtime is in the corpus");
+    let work = common::Work::new("probe-sources", "clear-cache-version");
+    work.write(probe::SELFREPORT_HEADER_NAME, probe::SELFREPORT_HEADER);
+    let forged = work.write("forged.c", "#if defined(__has_builtin)\nunforged\n#endif\n");
+    if preprocessed(&work, &forged, &as_old_gcc(4, 3)).contains("unforged") {
+        common::refuse("the host's cc keeps __has_builtin under -U", verifies);
+        return;
+    }
+    let source = work.write(p.source_name, p.source);
+    let cases = [
+        (3, 4, false),
+        (4, 0, false),
+        (4, 2, false),
+        (4, 3, true),
+        (4, 4, true),
+        (9, 5, true),
+    ];
+    for (major, minor, want) in cases {
+        let calls = preprocessed(&work, &source, &as_old_gcc(major, minor))
+            .contains("__builtin___clear_cache(");
+        assert_eq!(calls, want, "gcc {major}.{minor}");
+    }
+}
+
 /// Build one probe source as a toolchain without `retain` would be asked to: `-O2` with
 /// `-ffunction-sections -fdata-sections -Wl,--gc-sections` for a linked probe (the
 /// per-function and per-datum sections are what gives the collector something to drop),

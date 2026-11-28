@@ -206,6 +206,11 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `chard detect` replays its `off`, a positive control that reached the marker and its
     negative control as `indeterminate`, and exits 1. DESIGN.md gives the chance of a wrong
     `off` that is left.
+25. Under gcc 4.2.4 and 4.0.3, expect `noexecstack-enforced` to read `on` in each built-in
+    profile where 0.2.0 read `build-failed`. On x86_64 the probe called
+    `__builtin___clear_cache`, which gcc has from 4.3 on, wherever the compiler had no
+    `__has_builtin`, and the link failed. The call emits nothing on x86_64 and is now made
+    there from gcc 4.3 on.
 
 ## 0.2.0
 
