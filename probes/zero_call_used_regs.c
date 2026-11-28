@@ -20,7 +20,15 @@
 #define CHARD_END(name) "\n"
 #endif
 
-#if defined(__x86_64__) || defined(__aarch64__)
+/* The function under test binds a variable to a named register. clang 1.1 (Ubuntu 10.04)
+ * refused that ("cannot compile this __asm__ yet") and the probe did not build; clang 3.0
+ * builds it (measured 2026-11-27). A clang that defines no __clang_major__ is older than
+ * 3.0, and no clang that old has -fzero-call-used-regs: there the probe builds no witness
+ * and prints `ZCUR unbound-register`, which the decoder withholds, so a command line that
+ * undefines the macro withholds the reading and cannot change it. */
+#if defined(__clang__) && !defined(__clang_major__)
+#define CHARD_ZCUR_UNBOUND 1
+#elif defined(__x86_64__) || defined(__aarch64__)
 #define CHARD_ZCUR_SUPPORTED 1
 #endif
 
@@ -49,7 +57,7 @@ static uint64_t marker(int i)
 }
 #endif
 
-#if defined(__x86_64__)
+#if defined(CHARD_ZCUR_SUPPORTED) && defined(__x86_64__)
 __attribute__((noinline, used, visibility("hidden"))) void chard_zcur_target(
     uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
@@ -70,7 +78,7 @@ __attribute__((noinline, used, visibility("hidden"))) void chard_zcur_target(
             "addq $8, %rsp\n\tret\n\t" CHARD_END(name));
 
 __asm__(".text\n\t" CHARD_FUNC(chard_zcur_null) CHARD_LANDING "ret\n\t" CHARD_END(chard_zcur_null));
-#elif defined(__aarch64__)
+#elif defined(CHARD_ZCUR_SUPPORTED) && defined(__aarch64__)
 __attribute__((noinline, used, visibility("hidden"))) void chard_zcur_target(
     uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h)
 {
@@ -150,7 +158,11 @@ int main(void)
 #else
 int main(void)
 {
+#ifdef CHARD_ZCUR_UNBOUND
+    printf("ZCUR unbound-register\n");
+#else
     printf("ZCUR unsupported-arch\n");
+#endif
     return 0;
 }
 #endif

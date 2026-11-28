@@ -2140,6 +2140,47 @@ fn the_stack_exec_probe_clears_the_cache_from_gcc_4_3() {
     }
 }
 
+/// clang 1.1, which defines no `__clang_major__`, refused the register binding in the
+/// zero-call-used-regs probe's function, and the probe did not build. There the probe binds
+/// nothing and says it has no witness; clang 3.0 and later, and gcc, bind the register.
+#[test]
+fn the_zero_call_used_regs_probe_binds_no_register_on_a_clang_older_than_3() {
+    let verifies = "that the zero-call-used-regs probe binds no register on clang before 3.0";
+    if !can_run(verifies) {
+        return;
+    }
+    let p = probe::find("zero-call-used-regs").expect("zero-call-used-regs is in the corpus");
+    let work = common::Work::new("probe-sources", "zcur-binding");
+    let source = work.write(p.source_name, p.source);
+    let binding = "register uint64_t t __asm__(";
+    let as_clang = |major: Option<u32>| -> Vec<String> {
+        let mut flags = vec!["-D__clang__=1".to_owned(), "-U__clang_major__".to_owned()];
+        flags.extend(major.map(|m| format!("-D__clang_major__={m}")));
+        flags
+    };
+    let old = preprocessed(&work, &source, &as_clang(None));
+    assert!(
+        !old.contains(binding),
+        "the probe binds a register where clang defines no __clang_major__:\n{old}"
+    );
+    assert!(
+        old.contains("ZCUR unbound-register"),
+        "the probe does not say it binds no register:\n{old}"
+    );
+    if !matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+        // Elsewhere the probe has no witness to bind a register for.
+        return;
+    }
+    for flags in [as_clang(Some(3)), as_clang(Some(22)), Vec::new()] {
+        let out = preprocessed(&work, &source, &flags);
+        assert!(out.contains(binding), "{flags:?}: no register is bound");
+        assert!(
+            !out.contains("ZCUR unbound-register"),
+            "{flags:?}: the probe says it binds no register"
+        );
+    }
+}
+
 /// Build one probe source as a toolchain without `retain` would be asked to: `-O2` with
 /// `-ffunction-sections -fdata-sections -Wl,--gc-sections` for a linked probe (the
 /// per-function and per-datum sections are what gives the collector something to drop),

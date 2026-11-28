@@ -1447,6 +1447,18 @@ pub(crate) fn detect_zero_call_used_regs(ev: &Evidence<'_>) -> Detection {
             "the probe has no register witness for this architecture".to_owned(),
         );
     }
+    if run
+        .stdout
+        .lines()
+        .any(|l| l.trim_end() == "ZCUR unbound-register")
+    {
+        return Detection::indeterminate(
+            "the probe built no register witness: the build defined __clang__ and not \
+             __clang_major__, as a clang before 3.0 does; clang 1.1 cannot bind a variable to \
+             a named register"
+                .to_owned(),
+        );
+    }
     let Some(r) = zcur_reading(run) else {
         let what = if run.stdout.lines().any(|l| l.starts_with("ZCUR ")) {
             "a ZCUR line this probe does not print"

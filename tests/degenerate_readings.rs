@@ -718,6 +718,14 @@ const ROWS: &[Row] = &[
                 "ZCUR unsupported-arch\nZCUR args=6 temp=r11 null=kkkkkk/k target=zzzzzz/z\n",
             ),
             case(
+                "the probe's own line for a compiler that binds no register",
+                "ZCUR unbound-register\n",
+            ),
+            case(
+                "the unbound line followed by a reading",
+                "ZCUR unbound-register\nZCUR args=6 temp=r11 null=kkkkkk/k target=zzzzzz/z\n",
+            ),
+            case(
                 "a count that is no architecture's argument-register count",
                 "ZCUR args=1 temp=r11 null=k/k target=z/z\n",
             ),

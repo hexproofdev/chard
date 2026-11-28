@@ -211,6 +211,15 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `__builtin___clear_cache`, which gcc has from 4.3 on, wherever the compiler had no
     `__has_builtin`, and the link failed. The call emits nothing on x86_64 and is now made
     there from gcc 4.3 on.
+26. Under clang 1.1, expect `zero-call-used-regs` to read `probe-invalid` under
+    `positive-indeterminate` where 0.2.0 read `build-failed`. The probe binds a variable to a
+    named register, which that clang refuses. Under a clang that defines no `__clang_major__`
+    the probe now binds none and prints `ZCUR unbound-register`, and a run that prints it reads
+    neither `on` nor `off`. That clang accepts `-fzero-call-used-regs=used-gpr` silently, so
+    the check cannot read `unsupported` there. A profile that defines or undefines
+    `__clang__`, or undefines `__clang_major__` under clang, gets no reading of the check, where
+    0.2.0 read it: it reads `indeterminate` under `macro-supplied-by-profile`, or
+    `probe-invalid` where the macros take the probe to the branch with no witness.
 
 ## 0.2.0
 

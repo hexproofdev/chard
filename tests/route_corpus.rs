@@ -4093,18 +4093,6 @@ const CLANG_UNREAD_UNDEFINES: &[&str] = &[
     "wrapper undefine",
 ];
 
-/// gcc's defines of `__clang__` that no rule reads. The header search words are not among
-/// them, for the reason [`CLANG_UNREAD_UNDEFINES`] gives.
-const GCC_UNREAD_CLANG_DEFINES: &[&str] = &[
-    "CPATH shadow define",
-    "C_INCLUDE_PATH shadow define",
-    "--sysroot shadow define",
-    "-isysroot shadow define",
-    "-B shadow define",
-    "--prefix= shadow define",
-    "wrapper define",
-];
-
 /// Built from the corpus's runs on Fedora 44 x86_64 (gcc 16.2.1, clang 22.1.8), for the rows of
 /// every architecture and of `x86_64`, and on Ubuntu 26.04 aarch64 (gcc 15.2.0, clang 21.1.8),
 /// for the rows of every architecture and of `aarch64`.
@@ -4171,18 +4159,6 @@ const MEASURES_NOTHING: &[Unmoved] = &[
         why: "with `__clang__` undefined after `<stdio.h>`, clang takes the probes' gcc arms \
               (an attribute it ignores, a diagnostic pragma, the frontend line). Over the \
               state's build without the protection, every check then reads as the plain run",
-    },
-    Unmoved {
-        only: Only::Gcc,
-        arch: Arch::Every,
-        names: &["__clang__"],
-        spellings: Some(GCC_UNREAD_CLANG_DEFINES),
-        why: "with `__clang__` defined after `<stdio.h>`, gcc takes the probes' clang arms (an \
-              attribute left out, a diagnostic pragma skipped, gcc's aliasing witnesses not \
-              built, the frontend line). Over the \
-              state's build without the protection, every check then reads as the plain run. \
-              `probes/ubsan_trap.c` keys clang's `_Nonnull` on `__has_feature(nullability)`, \
-              which a defined `__clang__` does not turn on",
     },
     Unmoved {
         only: Only::Any,
@@ -4270,6 +4246,17 @@ const HARNESS_ROUTES: &[HarnessRoute] = &[
         why: "the operation reaches the forced-on and forced-off arms as it reaches the \
               measured build, so the arms read the macro alike and the control triple does not \
               discriminate: the check is withheld by the triple, not read off the forgery",
+    },
+    HarnessRoute {
+        only: Only::Gcc,
+        names: Some(&["__clang__"]),
+        spellings: None,
+        checks: Some(&["zero-call-used-regs"]),
+        reads: Verdict::ProbeInvalid,
+        why: "with `__clang__` defined and no `__clang_major__`, which gcc never defines, \
+              `probes/zero_call_used_regs.c` takes the branch of a clang before 3.0: it builds \
+              no register witness and prints `ZCUR unbound-register` in every arm, so the \
+              control triple withholds the check",
     },
     HarnessRoute {
         only: Only::Clang,

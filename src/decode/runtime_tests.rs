@@ -2192,6 +2192,18 @@ fn zero_call_used_regs_withholds_what_is_neither_reading() {
 }
 
 #[test]
+fn zero_call_used_regs_withholds_a_probe_that_bound_no_register() {
+    let d = zcur_detect("ZCUR unbound-register");
+    assert_eq!(d.outcome, Outcome::Indeterminate, "{}", d.observed);
+    assert!(
+        d.observed
+            .contains("defined __clang__ and not __clang_major__"),
+        "{}",
+        d.observed
+    );
+}
+
+#[test]
 fn zero_call_used_regs_names_a_rejected_line_apart_from_a_missing_one() {
     let rejected = zcur_detect("ZCUR args=0 temp=r11 null=/k target=/z");
     assert!(

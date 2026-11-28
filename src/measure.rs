@@ -639,7 +639,7 @@ const PROBE_MACRO_BRANCHES: &[(&str, &[&str])] = &[
     ("trapv", &["__clang__"]),
     ("ub-signed-overflow", &["__OPTIMIZE__", "__clang__"]),
     ("ub-strict-aliasing", &["__OPTIMIZE__", "__clang__"]),
-    ("zero-call-used-regs", &["__CET__"]),
+    ("zero-call-used-regs", &["__CET__", "__clang__"]),
 ];
 
 /// Whether the source of the probe `id` branches on a macro ([`PROBE_MACRO_BRANCHES`]), so
