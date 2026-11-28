@@ -5593,6 +5593,61 @@ mod tests {
         d
     }
 
+    /// The layout `-Wl,-z,separate-code` gave GNU ld 2.47 on Fedora 45 x86_64, for an empty
+    /// `main`: one read-only segment, the code on the next page, and the writable segment's
+    /// file bytes from 0x1e38, so the RELRO sections lie in the page the code segment maps
+    /// and `.data` starts the page after it.
+    #[test]
+    fn data_in_code_pages_names_relro_sections_packed_behind_the_code() {
+        const PROGBITS: u32 = 1;
+        const WRITABLE: u64 = SHF_ALLOC | 0x1;
+        let code = SHF_ALLOC | SHF_EXECINSTR;
+        let page = 0x1000;
+        let relro_behind_code = laid_out(
+            &[
+                (0x4, 0, 0x570, page),
+                (PF_X | 0x4, 0x1000, 0x131, page),
+                (0x6, 0x1e38, 0x1cc, page),
+            ],
+            &[
+                (".rodata", PROGBITS, SHF_ALLOC, 0x450, 0x10),
+                (".eh_frame", PROGBITS, SHF_ALLOC, 0x490, 0x7c),
+                (".text", PROGBITS, code, 0x1020, 0x101),
+                (".init_array", 14, WRITABLE, 0x1e38, 0x8),
+                (".fini_array", 15, WRITABLE, 0x1e40, 0x8),
+                (".dynamic", 6, WRITABLE, 0x1e48, 0x190),
+                (".got", PROGBITS, WRITABLE, 0x1fd8, 0x10),
+                (".got.plt", PROGBITS, WRITABLE, 0x1fe8, 0x18),
+                (".data", PROGBITS, WRITABLE, 0x2000, 0x4),
+                (".bss", SHT_NOBITS, WRITABLE, 0x2004, 0x4),
+            ],
+        );
+        assert_eq!(
+            facts_of(&relro_behind_code).data_in_code_pages,
+            Some(
+                [".init_array", ".fini_array", ".dynamic", ".got", ".got.plt"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        // The same file with the writable segment begun on the next page, as `-z norelro`
+        // lays it out there: nothing is in the code segment's page.
+        let apart = laid_out(
+            &[
+                (0x4, 0, 0x570, page),
+                (PF_X | 0x4, 0x1000, 0x131, page),
+                (0x6, 0x2000, 0x1cc, page),
+            ],
+            &[
+                (".rodata", PROGBITS, SHF_ALLOC, 0x450, 0x10),
+                (".text", PROGBITS, code, 0x1020, 0x101),
+                (".init_array", 14, WRITABLE, 0x2000, 0x8),
+                (".dynamic", 6, WRITABLE, 0x2010, 0x190),
+            ],
+        );
+        assert_eq!(facts_of(&apart).data_in_code_pages, Some(Vec::new()));
+    }
+
     #[test]
     fn data_in_code_pages_reads_the_pages_an_executable_segment_maps() {
         const PROGBITS: u32 = 1;

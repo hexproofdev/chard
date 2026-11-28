@@ -56,6 +56,11 @@ The driver's own stderr can make an exception:
 - where it says it does not know the negative control's flag, the triple has no unhardened
   state to compare, and the check reads `indeterminate` (`unhardened-state-unbuildable`).
 
+So can the builds' own files. Where the stderr of a link handed `-Wl,-z,separate-code` does
+not name that keyword, and the positive control, the negative control and the measured build
+all hold data in a page of code, `separate-code` reads `unsupported`
+(`link-keeps-data-in-code-pages`).
+
 A bug in a reader that hides an observable everywhere, such as a wrong padding rule for ELF
 notes, also silences the positive arm. The check then reads `probe-invalid` rather than `off`.
 

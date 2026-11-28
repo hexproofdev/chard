@@ -359,7 +359,11 @@ const INERT_FORMS: &[InertForm] = &[
         check: "separate-code",
         probe: "link-defaults",
         flags: "-Wl,-z,separate-code -Wl,-z,noseparate-code",
-        expected: &["off"],
+        // `unsupported` is accepted for a link that leaves data in a page of code with the
+        // keyword alone too, as GNU ld 2.47's default link does: the positive control
+        // holds data there and, under this row's flags, the check reads
+        // `link-keeps-data-in-code-pages`.
+        expected: &["off", "unsupported"],
         applies: Applies::ElfArtifact,
         inert_because: "a later -z noseparate-code countermands the request, and the code \
                         segment's pages hold the read-only data beside the code",

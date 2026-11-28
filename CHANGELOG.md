@@ -231,6 +231,20 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     for C++ or to a link does not show. A `specs` file gcc reads from its own directory and a
     clang that refuses `--no-default-config` read `added_unread`. No verdict and no
     `profile.flags_source` moves.
+28. Where the stderr of a link handed `-Wl,-z,separate-code` does not name that keyword and
+    the link still holds data in a page of code, expect `separate-code` to read `unsupported`
+    with `gating.rule` `link-keeps-data-in-code-pages`, a new rule of kind `toolchain`, where
+    0.2.0 read `probe-invalid`. The reason names the sections the positive control's own file
+    holds in a page an executable segment maps. Fedora 45 reads so in each built-in profile:
+    GNU ld 2.47 puts its one read-only segment before the code, and the RELRO sections start
+    in the code segment's last page. So do OpenCloudOS 9's GNU ld 2.41, whose three segments
+    share a page of the file; GNU ld 2.20.1, 2.18 and 2.16.91, which do not know the keyword
+    and do not say so; and the Android NDK r30's clang at API level 21, whose link line
+    carries `--no-rosegment`. The negative control and the measured build must hold data in a
+    page of code too: where a profile's own linker words keep the code apart, as
+    `-Wl,-z,norelro` does under GNU ld 2.47, the check reads `probe-invalid` as before.
+    `measure --fail-on-missing` no longer names the cell among the checks not settled. No
+    other check moves.
 
 ## 0.2.0
 

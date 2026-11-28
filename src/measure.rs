@@ -3453,6 +3453,10 @@ struct DeclaredReadings<'a> {
     clean: Option<&'a str>,
     /// The C++ standard library the measured build's macros name.
     measured: Option<&'a str>,
+    /// What the detector read of the measured build's own artifact, for a check of
+    /// `report::CODE_PAGE_LAYOUT_CHECKS`; `None` for any other check, and where the artifact
+    /// is set aside.
+    measured_layout: Option<probe::Outcome>,
 }
 
 /// The positive control, as the declared family reads it.
@@ -3468,6 +3472,13 @@ struct PositiveReading<'a> {
     rejection: Option<String>,
     /// The line saying the linker took a `-z` keyword of `Check::positive` and ignored it.
     ignored_keyword: Option<String>,
+    /// The arm built with a `-z` keyword of `Check::positive`, and no line of its stderr
+    /// names one ([`z_keyword_unnamed`]). `false` where there is no build.
+    keyword_unnamed: bool,
+    /// The allocated sections that are not code and lie in a page an executable segment of
+    /// the arm's artifact maps ([`elf::ElfFacts::data_in_code_pages`]), for a check of
+    /// `report::CODE_PAGE_LAYOUT_CHECKS`.
+    layout: Option<&'a [String]>,
     /// The line saying the tool does not know a flag of [`SCAFFOLDING_FLAGS`].
     scaffolding_rejection: Option<String>,
     /// The arm's predefined macros, empty when there is no arm to read them from.
@@ -3535,10 +3546,12 @@ impl<'a> DeclaredReadings<'a> {
                 negative: Self::negative_of(check, controls, negative, kernel),
                 clean: probe::cxx_stdlib(evidence_for(clean).macros),
                 measured: probe::cxx_stdlib(evidence_for(measured).macros),
+                measured_layout: None,
             };
         }
         let positive_object = positive_object.filter(|object| object.unwitnessed.is_none());
         let positive_build = positive.build.as_ref();
+        let reads_layout = report::CODE_PAGE_LAYOUT_CHECKS.contains(&check.id);
         Self {
             positive: PositiveReading {
                 outcome: controls.positive.outcome,
@@ -3550,6 +3563,13 @@ impl<'a> DeclaredReadings<'a> {
                 rejection: positive_build.and_then(|b| control_flag_rejection(b, positive_control)),
                 ignored_keyword: positive_build
                     .and_then(|b| z_keyword_rejection(b, positive_control)),
+                keyword_unnamed: positive_build
+                    .is_some_and(|b| z_keyword_unnamed(b, positive_control)),
+                layout: positive
+                    .elf
+                    .as_ref()
+                    .filter(|_| reads_layout)
+                    .and_then(|elf| elf.data_in_code_pages.as_deref()),
                 scaffolding_rejection: positive_build
                     .and_then(|b| control_flag_rejection(b, SCAFFOLDING_FLAGS)),
                 macros: Some(&positive.macros),
@@ -3594,6 +3614,8 @@ impl<'a> DeclaredReadings<'a> {
             negative: Self::negative_of(check, controls, negative, kernel),
             clean: probe::cxx_stdlib(evidence_for(clean).macros),
             measured: probe::cxx_stdlib(evidence_for(measured).macros),
+            measured_layout: (reads_layout && measured.unwitnessed.is_none())
+                .then(|| reading(check, measured).detection.outcome),
         }
     }
 
@@ -3640,6 +3662,31 @@ fn wants_positive_object(
                 == Some(false))
 }
 
+/// The two rules about a `-z` keyword of the positive control, in order: the linker's own
+/// sentence that it ignored the keyword, then a link whose stderr names no keyword and
+/// whose program still holds data in a page of code.
+fn z_keyword_gating(
+    verdict: Verdict,
+    check: &Check,
+    readings: &DeclaredReadings<'_>,
+) -> Option<report::Gating> {
+    let positive = &readings.positive;
+    linker_keyword_limitation(verdict, check, positive.ignored_keyword.as_deref()).or_else(|| {
+        (verdict == Verdict::ProbeInvalid)
+            .then(|| {
+                report::code_page_layout_limitation(
+                    check,
+                    positive.outcome,
+                    positive.layout,
+                    positive.keyword_unnamed,
+                    readings.negative.outcome,
+                    readings.measured_layout,
+                )
+            })
+            .flatten()
+    })
+}
+
 /// The declared family, in the order it is consulted; the first that fires is the
 /// reason.
 fn declared_gating(
@@ -3669,7 +3716,7 @@ fn declared_gating(
         .or_else(|| {
             unhardened_state_limitation(verdict, check, readings.negative.rejection.as_deref())
         })
-        .or_else(|| linker_keyword_limitation(verdict, check, positive.ignored_keyword.as_deref()))
+        .or_else(|| z_keyword_gating(verdict, check, readings))
         .or_else(|| stdlib_limitation(verdict, check, readings.clean, readings.measured))
         .or_else(|| fortify_level_declined(verdict, check, positive.macros.unwrap_or(&no_macros)))
         .or_else(|| {
@@ -4271,6 +4318,26 @@ pub fn z_keyword_rejection(build: &compile::BuildRecord, flags: &[&str]) -> Opti
         let ignored = lower.contains("ignored") || lower.contains("unknown -z value");
         (ignored && supplied.iter().any(|k| line.contains(k))).then(|| line.trim().to_owned())
     })
+}
+
+/// Whether `flags` supplies a `-z` keyword and no line of the build's stderr names one,
+/// whatever the line says of it. A control's output file is named for its check
+/// (`link-defaults-separate-code-pos`), so the name the build's `-o` gives is taken out of a
+/// line before the line is read: a warning about the output is not a word about the keyword.
+fn z_keyword_unnamed(build: &compile::BuildRecord, flags: &[&str]) -> bool {
+    let supplied = z_keywords(flags);
+    let output = build
+        .argv
+        .iter()
+        .skip_while(|word| *word != "-o")
+        .nth(1)
+        .and_then(|path| Path::new(path).file_name()?.to_str())
+        .filter(|name| !name.is_empty());
+    !supplied.is_empty()
+        && !build.stderr.lines().any(|line| {
+            let line = output.map_or_else(|| line.to_owned(), |name| line.replace(name, ""));
+            supplied.iter().any(|k| line.contains(k))
+        })
 }
 
 /// Every spelling a tool may name `flag` by: as written, and, where the driver hands it
@@ -14804,6 +14871,9 @@ mod tests {
                 }
             }
             id if id == g::LINK_DROPS_MARKING.id => link_drop_case(base(check_named("cet-marked"))),
+            id if id == g::LINK_KEEPS_DATA_IN_CODE_PAGES.id => {
+                layout_case(base(check_named("separate-code")))
+            }
             id if id == g::SUBOBJECT_BOUND_LOST_IN_WRAPPER.id => {
                 wrapper_case(base(check_named("fortify-level-ge-2-subobject")))
             }
@@ -15070,6 +15140,233 @@ mod tests {
         );
     }
 
+    /// The sections GNU ld 2.47 leaves in the code segment's last page under
+    /// `-z separate-code` with RELRO: its one read-only segment precedes the code, and the
+    /// RELRO sections start mid-page behind it.
+    const RELRO_IN_CODE_PAGE: [&str; 5] =
+        [".init_array", ".fini_array", ".dynamic", ".got", ".got.plt"];
+
+    /// A linked program whose `data_in_code_pages` is `sections`, built with `stderr`.
+    fn variant_laid_out(sections: &[&str], stderr: &str) -> Variant {
+        let mut elf = elf_with_report("");
+        elf.data_in_code_pages = Some(sections.iter().map(|s| (*s).to_owned()).collect());
+        Variant {
+            elf: Some(elf),
+            build: Some(build_with_stderr(stderr)),
+            ..blank_variant()
+        }
+    }
+
+    /// `link-keeps-data-in-code-pages`'s case: a positive control that linked in silence
+    /// with the RELRO sections in a page of code, beside a negative control and a measured
+    /// build that hold data there too.
+    fn layout_case(base: DeclaredCase) -> DeclaredCase {
+        DeclaredCase {
+            positive: variant_laid_out(&RELRO_IN_CODE_PAGE, ""),
+            positive_outcome: Some(probe::Outcome::Absent),
+            negative: Some(variant_laid_out(&[".rodata", ".eh_frame", ".dynamic"], "")),
+            negative_outcome: Some(probe::Outcome::Absent),
+            measured: variant_laid_out(&RELRO_IN_CODE_PAGE, ""),
+            ..base
+        }
+    }
+
+    /// The rule's own case.
+    fn layout_rule_case() -> DeclaredCase {
+        layout_case(declared_case(
+            report::gating_rule::LINK_KEEPS_DATA_IN_CODE_PAGES,
+        ))
+    }
+
+    /// The rule a case fires.
+    fn fired(case: &DeclaredCase) -> Option<report::gating_rule::Rule> {
+        case.gating().map(|g| g.rule)
+    }
+
+    /// The rule names the sections of the positive control's own file, quoted.
+    #[test]
+    fn a_link_that_keeps_data_in_code_pages_is_read_from_the_arms_own_files() {
+        use report::gating_rule::LINK_KEEPS_DATA_IN_CODE_PAGES;
+
+        let gating = layout_rule_case()
+            .gating()
+            .expect("the layout is the toolchain's");
+        assert_eq!(gating.rule, LINK_KEEPS_DATA_IN_CODE_PAGES);
+        assert_eq!(gating.rule.verdict(), Verdict::Unsupported);
+        // The positive control's list, not the negative's or the measured build's.
+        let measured_elsewhere = DeclaredCase {
+            measured: variant_laid_out(&[".interp", ".rodata"], ""),
+            ..layout_rule_case()
+        };
+        for case in [layout_rule_case(), measured_elsewhere] {
+            let reason = case.gating().expect("the rule fires").reason;
+            assert!(
+                reason.contains(
+                    r#"data_in_code_pages=[".init_array",".fini_array",".dynamic",".got",".got.plt"]:"#
+                ),
+                "{reason}"
+            );
+        }
+        // A section's name is the artifact's to choose: it is quoted, never printed raw.
+        let planted = DeclaredCase {
+            positive: variant_laid_out(&["\u{1b}[2J.got\n"], ""),
+            ..layout_rule_case()
+        };
+        let reason = planted.gating().expect("a named section").reason;
+        assert!(reason.contains(r#"["\u001b[2J.got\n"]"#), "{reason:?}");
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+
+        // A linker that knows no such keyword and says nothing: every arm is one file.
+        let whole = [".interp", ".rodata", ".eh_frame", ".dynamic", ".data"];
+        let unknown = DeclaredCase {
+            positive: variant_laid_out(&whole, ""),
+            negative: Some(variant_laid_out(&whole, "")),
+            measured: variant_laid_out(&whole, ""),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&unknown), Some(LINK_KEEPS_DATA_IN_CODE_PAGES));
+    }
+
+    /// The rule stands only where the link's stderr names no keyword and all three builds
+    /// hold data in a page of code; anything less leaves the triple's `probe-invalid`.
+    #[test]
+    fn a_link_that_keeps_data_in_code_pages_needs_every_build_to_hold_it() {
+        use probe::Outcome::{Absent, Indeterminate, Present};
+        use report::gating_rule::LINKER_KEYWORD_IGNORED;
+
+        // The measured build keeps code apart, as under a profile whose linker words lay
+        // it out so: the toolchain can keep it apart.
+        let separated = DeclaredCase {
+            measured: variant_laid_out(&[], ""),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&separated), None);
+        let mut set_aside = layout_rule_case();
+        set_aside.measured.unwitnessed = Some(compile::WitnessAbsence::Missing);
+        assert_eq!(
+            fired(&set_aside),
+            None,
+            "an artifact set aside says nothing"
+        );
+        let unclassified = DeclaredCase {
+            measured: variant_saying(""),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&unclassified), None);
+
+        // The negative control must hold data in a code page too: one that shows the pages
+        // apart, or was not read, answers backwards or not at all.
+        for outcome in [Some(Present), Some(Indeterminate), None] {
+            let other = DeclaredCase {
+                negative_outcome: outcome,
+                ..layout_rule_case()
+            };
+            assert_eq!(fired(&other), None, "negative {outcome:?}");
+        }
+        let no_negative = DeclaredCase {
+            negative: None,
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&no_negative), None, "the clean build standing in");
+
+        // A positive control that shows the pages apart, or was not read, is no case; nor
+        // is one whose outcome and file disagree.
+        for outcome in [Some(Present), Some(Indeterminate), None] {
+            let other = DeclaredCase {
+                positive_outcome: outcome,
+                ..layout_rule_case()
+            };
+            assert_eq!(fired(&other), None, "positive {outcome:?}");
+        }
+        let empty_list = DeclaredCase {
+            positive: variant_laid_out(&[], ""),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&empty_list), None, "no section to name");
+
+        // The linker's own sentence is the earlier rule's, and a line that names the
+        // keyword in words chard does not read leaves the cell withheld.
+        let ignored = DeclaredCase {
+            positive: variant_laid_out(
+                &RELRO_IN_CODE_PAGE,
+                "ld: warning: -z separate-code ignored",
+            ),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&ignored), Some(LINKER_KEYWORD_IGNORED));
+        let named = DeclaredCase {
+            positive: variant_laid_out(
+                &RELRO_IN_CODE_PAGE,
+                "ld: warning: creating DT_TEXTREL\nld: note: -z separate-code pads no segment",
+            ),
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&named), None);
+
+        // The rule is this check's: the same files under another linker check fire nothing.
+        let relro = check_named("relro");
+        let other_check = DeclaredCase {
+            probe: probe_of(relro),
+            check: relro,
+            ..layout_rule_case()
+        };
+        assert_eq!(fired(&other_check), None);
+        assert!(
+            report::code_page_layout_limitation(
+                relro,
+                Some(Absent),
+                Some(&[".got".to_owned()]),
+                true,
+                Some(Absent),
+                Some(Absent)
+            )
+            .is_none(),
+            "the limitation itself declines another check"
+        );
+    }
+
+    /// A line about the control's output file is not a line about the keyword in its name.
+    #[test]
+    fn a_z_keyword_is_unnamed_where_no_line_but_the_output_name_carries_it() {
+        let control = ["-Wl,-z,separate-code"];
+        let said = |stderr: &str| {
+            let mut build = build_with_stderr(stderr);
+            build.argv.extend(
+                [
+                    "-Wl,-z,separate-code",
+                    "-o",
+                    "w/link-defaults-separate-code-pos",
+                    "p.c",
+                ]
+                .map(str::to_owned),
+            );
+            build
+        };
+        assert!(z_keyword_unnamed(&said(""), &control));
+        for about_the_output in [
+            "ld: warning: link-defaults-separate-code-pos has a LOAD segment with RWX permissions",
+            "ld: warning: w/link-defaults-separate-code-pos: missing .note.GNU-stack section",
+        ] {
+            assert!(
+                z_keyword_unnamed(&said(about_the_output), &control),
+                "{about_the_output}"
+            );
+        }
+        for named in [
+            "ld: warning: -z separate-code ignored",
+            "ld: one line\nld: unknown -z value: separate-code",
+            "ld: link-defaults-separate-code-pos: -z separate-code needs padding",
+        ] {
+            assert!(!z_keyword_unnamed(&said(named), &control), "{named}");
+        }
+        // A build with no `-o` is read whole, and a control with no keyword asked nothing.
+        assert!(!z_keyword_unnamed(
+            &build_with_stderr("ld: -z separate-code ignored"),
+            &control
+        ));
+        assert!(!z_keyword_unnamed(&said(""), &["-Wl,--as-needed"]));
+    }
+
     /// `link-drops-marking`'s case: a silent linked positive control beside the same arm's
     /// object, which carries both CET bits and a digest the reason must quote.
     fn link_drop_case(base: DeclaredCase) -> DeclaredCase {
@@ -15199,6 +15496,15 @@ mod tests {
                 macro_of(&case.positive, "__USE_FORTIFY_LEVEL")
             ),
             Evidence::StdlibMacros => macro_of(&case.measured, "_CXX_STDLIB"),
+            Evidence::ArmLayout => case
+                .positive
+                .elf
+                .as_ref()
+                .and_then(|elf| elf.data_in_code_pages.as_ref())
+                .map_or_else(
+                    || panic!("{} was handed no section list", rule.id),
+                    |sections| serde_json::Value::from(sections.as_slice()).to_string(),
+                ),
             Evidence::ObjectMarking => case
                 .positive_object
                 .as_ref()

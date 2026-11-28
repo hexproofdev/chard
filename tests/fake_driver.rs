@@ -5125,7 +5125,10 @@ fn a_measured_artifact_cut_on_a_read_table_withholds_the_check_that_reads_it() {
         assert_reads_as_the_whole_build(&report, &whole, id);
     }
 
-    assert_withheld_for_its_own_table(find("separate-code"), "section-names");
+    let mut expected = vec!["canary-emitted"];
+    if separate_code_is_asked_of_the_cut_artifact(&report, &driver, &work, &asked) {
+        expected.push("separate-code");
+    }
 
     let mut unreadable: Vec<&str> = observations
         .iter()
@@ -5134,8 +5137,7 @@ fn a_measured_artifact_cut_on_a_read_table_withholds_the_check_that_reads_it() {
         .collect();
     unreadable.sort_unstable();
     assert_eq!(
-        unreadable,
-        ["canary-emitted", "separate-code"],
+        unreadable, expected,
         "the checks gated artifact-unreadable are not those reading a cut table alone"
     );
     // One cut artifact is one error: under `bare` the clean build is the measured one,
@@ -5225,9 +5227,52 @@ exit $status"#,
     )
 }
 
-/// `canary-emitted` over the swapped artifact: withheld under the rule that names the
-/// symbol tables, with the reason in every field a reader consults, over a triple that
-/// discriminated.
+/// `separate-code` over the cut artifact of `report`, and whether the artifact was asked.
+/// It is asked only where the check's own controls told the keyword from its absence, and
+/// then it withholds for its own table. Where this host's link leaves data in a page of
+/// code under the keyword too, the controls did not discriminate, the check is no
+/// measurement, and the artifact is asked through `driver` again with every link made
+/// without RELRO, which lets GNU ld 2.47's controls discriminate.
+fn separate_code_is_asked_of_the_cut_artifact(
+    report: &Value,
+    driver: &Path,
+    work: &common::Work,
+    asked: &[&str],
+) -> bool {
+    let separate = observation(report, "separate-code");
+    if separate["controls"]["discriminating"].as_bool() == Some(true) {
+        assert_withheld_for_its_own_table(separate, "section-names");
+        return true;
+    }
+    assert!(
+        !matches!(separate["verdict"].as_str(), Some("on" | "off" | "partial")),
+        "a cut artifact behind controls that did not discriminate is no measurement: {separate}"
+    );
+    assert_ne!(
+        separate["gating"]["rule"], "link-keeps-data-in-code-pages",
+        "the cut measured build gives no reading to name the link by: {separate}"
+    );
+    let without_relro = fake_driver_named(
+        work.dir(),
+        "fakecc-norelro",
+        &driver.display().to_string(),
+        r#"exec "$REAL" -Wl,-z,norelro "$@""#,
+    );
+    let again = measure(&without_relro, &work.path("cut-norelro"), asked);
+    let separate = observation(&again, "separate-code");
+    if separate["controls"]["discriminating"].as_bool() == Some(true) {
+        assert_withheld_for_its_own_table(separate, "section-names");
+    } else {
+        common::capability_gap(
+            "separate-code withheld for the section-names table of a cut artifact",
+            "this host's link holds data in a page of code under -z separate-code, with \
+             RELRO and without it, so the check's controls did not discriminate and the \
+             artifact was never asked",
+        );
+    }
+    false
+}
+
 /// A second check over the cut artifact withholds for the table it reads itself:
 /// `separate-code` reads `.text`'s neighbours by section header and name, and the cut
 /// artifact has neither.
@@ -5247,6 +5292,9 @@ fn assert_withheld_for_its_own_table(obs: &Value, table: &str) {
     );
 }
 
+/// `canary-emitted` over the swapped artifact: withheld under the rule that names the
+/// symbol tables, with the reason in every field a reader consults, over a triple that
+/// discriminated.
 fn assert_withheld_for_the_cut_table(report: &Value, canary: &Value) {
     assert_eq!(
         canary["verdict"].as_str(),
@@ -13015,17 +13063,284 @@ fn a_measure_names_its_mode_and_only_the_diagnostics_it_earned() {
             &["link-defaults"],
         );
         assert_eq!(report["environment"]["execution"]["mode"], mode);
+        // The count of withheld triples is earned by the cells that read `probe-invalid`
+        // on this host's toolchain, and by nothing else.
+        let invalid = report["observations"]
+            .as_array()
+            .expect("observations")
+            .iter()
+            .filter(|o| o["verdict"] == "probe-invalid")
+            .count();
         let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+        let mut counted = 0;
         for d in diagnostics {
             let message = d["message"].as_str().expect("a diagnostic's message");
             assert_ne!(d["severity"], "error", "{mode}: {d}");
             assert!(
-                !message.starts_with("--structured-diagnostics")
-                    && !message.contains("non-discriminating controls"),
+                !message.starts_with("--structured-diagnostics"),
                 "{mode}: {d}"
             );
+            if message.contains("non-discriminating controls") {
+                assert!(
+                    message.starts_with(&format!("{invalid} check(s) ")),
+                    "{mode}: {invalid} cell(s) read probe-invalid: {d}"
+                );
+                counted += 1;
+            }
         }
+        assert_eq!(
+            counted,
+            usize::from(invalid > 0),
+            "{mode}: {invalid} cell(s) read probe-invalid: {diagnostics:?}"
+        );
     }
+}
+
+/// The three builds of `separate-code` under `bare`, by the end of their `-o` names.
+const SEPARATE_CODE_MEASURED: &str = "link-defaults-clean";
+const SEPARATE_CODE_POSITIVE: &str = "-separate-code-pos";
+const SEPARATE_CODE_NEGATIVE: &str = "-separate-code-neg";
+
+/// A wrapper that hands each build whose `-o` name ends in a suffix of `last` that
+/// suffix's words after every other word, so they win over a control arm's own `-z`
+/// keyword and the linker has no word to say of the arm's.
+fn countermanding_driver(work: &Path, last: &[(&str, &str)]) -> PathBuf {
+    let cases = last
+        .iter()
+        .map(|(suffix, words)| format!("  *{suffix}) exec \"$REAL\" \"$@\" {words} ;;\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    fake_driver(
+        work,
+        &format!(
+            r#"out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+case "$out" in
+{cases}  *) exec "$REAL" "$@" ;;
+esac"#
+        ),
+    )
+}
+
+/// The names in `data_in_code_pages` of the artifact `build` wrote, from the report's
+/// store: the entry's own member, or for an arm stored as an `elf-delta` the changed member,
+/// else its base's.
+fn data_in_code_pages(report: &Value, build: &Value) -> Vec<String> {
+    let key = build["artifact_sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the build wrote no artifact: {build}"));
+    let entry = &report["facts"][key];
+    let member = "data_in_code_pages";
+    let list = match entry["elf_changes"].get(member) {
+        Some(changed) => changed,
+        None if entry["kind"] == "elf-delta" => {
+            let base = entry["base"].as_str().expect("a delta names its base");
+            &report["facts"][base]["elf"][member]
+        }
+        None => &entry["elf"][member],
+    };
+    list.as_array()
+        .unwrap_or_else(|| panic!("no section list for {key}"))
+        .iter()
+        .map(|s| s.as_str().expect("a section name").to_owned())
+        .collect()
+}
+
+/// Whether the positive control's stderr names `-z separate-code`, the name its own `-o`
+/// gives its output file aside.
+fn positive_control_names_the_keyword(cell: &Value) -> bool {
+    let build = &cell["controls"]["positive"]["build"];
+    let stderr = build["stderr"]
+        .as_str()
+        .expect("the positive control's stderr");
+    let argv = build["argv"]
+        .as_array()
+        .expect("the positive control's argv");
+    let output = argv
+        .iter()
+        .skip_while(|word| word.as_str() != Some("-o"))
+        .nth(1)
+        .and_then(Value::as_str)
+        .and_then(|path| path.rsplit('/').next())
+        .expect("the positive control names its output");
+    stderr.replace(output, "").contains("separate-code")
+}
+
+/// `separate-code` beside what its arms' own files hold: `unsupported` under
+/// `link-keeps-data-in-code-pages`, naming the positive control's sections, exactly where
+/// both controls and the measured build hold data in a page of code and the positive
+/// control's stderr names no keyword; else under no such rule.
+fn assert_separate_code_follows_its_arms(report: &Value, what: &str) -> bool {
+    let cell = observation(report, "separate-code");
+    let controls = &cell["controls"];
+    let kept = data_in_code_pages(report, &controls["positive"]["build"]);
+    let negative = data_in_code_pages(report, &controls["negative"]["build"]);
+    let measured = data_in_code_pages(report, &cell["build"]);
+    let owed = !kept.is_empty()
+        && !negative.is_empty()
+        && !measured.is_empty()
+        && !positive_control_names_the_keyword(cell);
+    let rule = cell["gating"]["rule"].as_str();
+    if !owed {
+        assert_ne!(
+            rule,
+            Some("link-keeps-data-in-code-pages"),
+            "{what}: {cell:#}"
+        );
+        return false;
+    }
+    assert_eq!(
+        (cell["verdict"].as_str(), rule),
+        (Some("unsupported"), Some("link-keeps-data-in-code-pages")),
+        "{what}: the positive control holds {kept:?} in a page of code: {cell:#}"
+    );
+    assert_eq!(cell["gating"]["kind"], "toolchain", "{what}");
+    assert_eq!(cell["gating"]["premise"], "toolchain-fact", "{what}");
+    assert_eq!(
+        cell["controls"]["withheld_because"], "positive-silent",
+        "{what}"
+    );
+    let reason = cell["gating"]["reason"].as_str().expect("a reason");
+    let listed = serde_json::to_string(&kept).expect("a list of names");
+    assert!(
+        reason.contains(&format!("data_in_code_pages={listed}")),
+        "{what}: the reason names the control's own sections {kept:?}: {reason}"
+    );
+    true
+}
+
+/// `-z noseparate-code` after every other word: the build holds its read-only data beside
+/// its code whatever keyword came before.
+const TOGETHER: &str = "-Wl,-z,noseparate-code";
+/// The code on pages of its own under every linker the suite runs on: the keyword, and no
+/// RELRO for GNU ld 2.47 to pack behind the code.
+const APART: &str = "-Wl,-z,separate-code -Wl,-z,norelro";
+
+#[test]
+fn a_link_that_takes_separate_code_in_silence_and_keeps_data_in_code_pages_is_unsupported() {
+    let verifies = "that a keyword the link says nothing of and does not act on reads unsupported";
+    if !can_run(verifies) {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(verifies, "this host's cc emits no ELF program to lay out");
+        return;
+    }
+    // The measured build and both controls are countermanded, as by a linker that has no
+    // such keyword and says nothing: the three hold the read-only data beside the code.
+    let work = common::Work::new("fakedriver", "separate-code-silent");
+    let driver = countermanding_driver(
+        work.dir(),
+        &[
+            (SEPARATE_CODE_MEASURED, TOGETHER),
+            (SEPARATE_CODE_POSITIVE, TOGETHER),
+            (SEPARATE_CODE_NEGATIVE, TOGETHER),
+        ],
+    );
+    let report = measure_probes(&driver, work.dir(), &["link-defaults"]);
+    let cell = observation(&report, "separate-code");
+    if positive_control_names_the_keyword(cell) {
+        common::capability_gap(
+            verifies,
+            "this host's linker names the keyword it is handed",
+        );
+        return;
+    }
+    assert!(
+        assert_separate_code_follows_its_arms(&report, "every link countermanded"),
+        "the three builds hold data in a page of code: {cell:#}"
+    );
+}
+
+/// A silent positive control is the toolchain's fact only where no build of the triple
+/// keeps its code apart. Each build laid out apart in turn leaves the check `probe-invalid`
+/// under no rule, on a host whose own link keeps code apart and on one whose link does not.
+#[test]
+fn a_silent_separate_code_control_beside_a_build_that_keeps_code_apart_stays_probe_invalid() {
+    let verifies = "that a silent control beside a build that keeps code apart stays withheld";
+    if !can_run(verifies) {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(verifies, "this host's cc emits no ELF program to lay out");
+        return;
+    }
+    let work = common::Work::new("fakedriver", "separate-code-apart");
+    for (apart, name) in [
+        (SEPARATE_CODE_MEASURED, "measured"),
+        (SEPARATE_CODE_NEGATIVE, "negative"),
+    ] {
+        let together = if apart == SEPARATE_CODE_MEASURED {
+            SEPARATE_CODE_NEGATIVE
+        } else {
+            SEPARATE_CODE_MEASURED
+        };
+        let driver = countermanding_driver(
+            work.dir(),
+            &[
+                (SEPARATE_CODE_POSITIVE, TOGETHER),
+                (together, TOGETHER),
+                (apart, APART),
+            ],
+        );
+        let report = measure_probes(&driver, &work.path(name), &["link-defaults"]);
+        let cell = observation(&report, "separate-code");
+        let build = if apart == SEPARATE_CODE_MEASURED {
+            &cell["build"]
+        } else {
+            &cell["controls"]["negative"]["build"]
+        };
+        if !data_in_code_pages(&report, build).is_empty()
+            || positive_control_names_the_keyword(cell)
+        {
+            common::capability_gap(
+                verifies,
+                &format!("this host's link did not lay the {name} build's code apart in silence"),
+            );
+            continue;
+        }
+        assert!(
+            !assert_separate_code_follows_its_arms(&report, name),
+            "the {name} build keeps its code apart: {cell:#}"
+        );
+        assert_eq!(
+            (
+                cell["verdict"].as_str(),
+                cell["controls"]["withheld_because"].as_str()
+            ),
+            (Some("probe-invalid"), Some("positive-silent")),
+            "the {name} build keeps its code apart: {cell:#}"
+        );
+        assert!(cell["gating"].is_null(), "{name}: {cell:#}");
+    }
+}
+
+#[test]
+fn separate_code_reads_this_hosts_own_link_by_its_arms_files() {
+    let verifies = "that separate-code names a link that keeps data in code pages on this host";
+    if !can_run(verifies) {
+        return;
+    }
+    if !common::ELF_HOST {
+        common::capability_gap(verifies, "this host's cc emits no ELF program to lay out");
+        return;
+    }
+    let work = common::Work::new("fakedriver", "separate-code-host");
+    let report = measure_probes(&PathBuf::from(real_cc()), work.dir(), &["link-defaults"]);
+    let named = assert_separate_code_follows_its_arms(&report, "this host's link");
+    eprintln!(
+        "separate-code on this host: {} ({})",
+        observation(&report, "separate-code")["verdict"],
+        if named {
+            "the link keeps data in a page of code under the keyword"
+        } else {
+            "not named by the layout rule"
+        }
+    );
 }
 
 #[test]

@@ -2184,9 +2184,13 @@ pub const CORPUS: &[Probe] = &[
                 // linkers' own manuals does; `ret-protector-emitted` carries none either.
                 references: &[],
                 // Portable: GNU ld, lld and mold accept both spellings on every ELF target
-                // measured, and a linker that took the flag and laid nothing out
-                // differently reads absent in the positive arm, which is
-                // `probe-invalid`, never `off`.
+                // measured. A link whose stderr names no keyword and whose program still
+                // holds data in a page of code reads absent in the positive arm, which is
+                // never `off`. It is `unsupported` under `link-keeps-data-in-code-pages`
+                // where the negative arm and the measured build hold data there too, as
+                // under GNU ld 2.47 in a default link with RELRO and under GNU ld 2.20.1,
+                // 2.18 and 2.16.91, which do not know the keyword. It is `probe-invalid`
+                // where either of those builds keeps its code apart.
                 gate: PORTABLE,
                 notes: "A linker property, and the linkers differ.",
             },

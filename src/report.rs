@@ -1391,6 +1391,10 @@ pub mod gating_rule {
         /// check's own decoder read in it, or for a check of `LINK_ANDED_ENFORCEMENTS` the
         /// object's property note, beside the linked arm's `absent`.
         ObjectMarking,
+        /// The positive arm's own linked file: its `data_in_code_pages` in `facts`, each
+        /// section named, beside the arm's `absent`, a `build.stderr` that names no keyword of
+        /// the control, and the `absent` of the negative arm and of the measured build.
+        ArmLayout,
         /// The positive arm's own run: its `CHARD-BOS` line, quoted verbatim, giving the
         /// compiler's object size for a member at the call site and through an
         /// always-inline wrapper, beside the arm's `absent`.
@@ -1615,6 +1619,22 @@ pub mod gating_rule {
             flags: Flags::Control,
             sentence: Sentence::Ignored,
         },
+    };
+    /// The link was handed the `-z` keyword, its stderr names no such keyword, and the
+    /// program it wrote still holds an allocated section that is not code in a page an
+    /// executable segment maps. The negative control and the measured build hold one too,
+    /// so no build of the triple shows the toolchain keeping its code apart. Among the
+    /// causes are a linker that does not know the keyword and does not say so, a layout
+    /// that starts a data segment's bytes in the code segment's last page, and a driver
+    /// that asks for read-only data in the code segment.
+    pub const LINK_KEEPS_DATA_IN_CODE_PAGES: Rule = Rule {
+        id: "link-keeps-data-in-code-pages",
+        premise: ToolchainFact,
+        kind: Toolchain,
+        statement: "the link named no keyword on stderr and left data in a page of code",
+        stage: Stage::Declared,
+        arms: &[Arm::Positive, Arm::Negative, Arm::Measured],
+        evidence: Evidence::ArmLayout,
     };
     /// The C++ standard library in use does not have the observable; its own mechanism is
     /// measured by another check.
@@ -2198,6 +2218,7 @@ pub mod gating_rule {
         LTO_CODEGEN_AT_LINK,
         MACRO_CONTRADICTED,
         STDLIB_LEAVES_NO_SYMBOL,
+        LINK_KEEPS_DATA_IN_CODE_PAGES,
     ];
 
     /// The rule a report names `id`, if the table has one.
@@ -5697,6 +5718,52 @@ pub fn link_drop_limitation(
         reason: format!(
             "{} was forced on and the linked positive control carries no marking, while the same arm compiled and not linked does{digest}: {}",
             check.flag, object.observed
+        ),
+    })
+}
+
+/// The checks that read whether a page of code holds data, from
+/// [`crate::elf::ElfFacts::data_in_code_pages`], and whose control is a `-z` keyword.
+pub const CODE_PAGE_LAYOUT_CHECKS: &[&str] = &["separate-code"];
+
+/// `link-keeps-data-in-code-pages`: the positive control linked, no line of its build's
+/// stderr names a keyword of the control (`keyword_unnamed`), and the program it wrote still
+/// holds `sections`, allocated and not code, in a page an executable segment maps. The
+/// negative control and the measured build must read `absent` too. Where the measured build
+/// shows the pages apart, as under a profile whose own linker words lay them out so, the
+/// toolchain can keep them apart; where the negative control does, the controls answer
+/// backwards. Either way the check stays `probe-invalid`.
+#[must_use]
+pub fn code_page_layout_limitation(
+    check: &Check,
+    positive: Option<Outcome>,
+    sections: Option<&[String]>,
+    keyword_unnamed: bool,
+    negative: Option<Outcome>,
+    measured: Option<Outcome>,
+) -> Option<Gating> {
+    if !CODE_PAGE_LAYOUT_CHECKS.contains(&check.id)
+        || positive != Some(Outcome::Absent)
+        || negative != Some(Outcome::Absent)
+        || measured != Some(Outcome::Absent)
+        || !keyword_unnamed
+    {
+        return None;
+    }
+    let sections = sections.filter(|s| !s.is_empty())?;
+    // The names are the artifact's own, so they are quoted as the arm's `detail` quotes
+    // them, in the compact JSON list that escapes a control character.
+    let listed = serde_json::Value::from(sections).to_string();
+    Some(Gating {
+        rule: gating_rule::LINK_KEEPS_DATA_IN_CODE_PAGES,
+        arch: None,
+        libc: None,
+        needs_vm: check.gate.needs_vm,
+        reason: format!(
+            "{} was forced on, no line of the link's stderr names the keyword, and the linked \
+             positive control still holds data_in_code_pages={listed}: allocated sections that \
+             are not code, in a page an executable segment maps",
+            check.flag
         ),
     })
 }
@@ -36826,6 +36893,7 @@ mod tests {
             ("libc-declared", ToolchainFact),
             ("link-drops-marking", ToolchainFact),
             ("link-inputs-unmatched-by-arms", InstrumentLimitation),
+            ("link-keeps-data-in-code-pages", ToolchainFact),
             ("linker-keyword-ignored", ToolchainFact),
             ("loader-refuses-execstack", InstrumentLimitation),
             ("lto-codegen-at-link", InstrumentLimitation),
