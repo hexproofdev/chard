@@ -2554,3 +2554,87 @@ fn a_macro_defined_as_a_question_mark_is_not_read_as_undefined() {
     }
     eprintln!("question mark: {fed} readings of {} defines", READS.len());
 }
+
+/// The `__GNUC__` the host `cc` defines, where it is gcc and not clang.
+fn host_gcc_major(work: &common::Work) -> Option<u32> {
+    let empty = work.write("empty.c", "");
+    let dump = Command::new("cc")
+        .args(["-dM", "-E", "-x", "c"])
+        .arg(&empty)
+        .output()
+        .expect("spawning cc -dM -E");
+    let defines = text(&dump.stdout);
+    if defines.lines().any(|l| l.starts_with("#define __clang__ ")) {
+        return None;
+    }
+    defines
+        .lines()
+        .find_map(|l| l.strip_prefix("#define __GNUC__ "))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// On a gcc that has both warnings, `-Wall` draws each of them and the probe's second canary
+/// at every optimization level: a construct gcc can see through (the deallocators' bodies,
+/// which `noipa` hides) or a guard that leaves the pairing out reads as no warning, which
+/// the second canary turns into no reading rather than `off`, and this test into a failure.
+#[test]
+fn the_allocator_probe_draws_both_warnings_and_its_canaries_at_every_level() {
+    if !can_run("that the allocator probe's constructs survive optimization") {
+        return;
+    }
+    let work = common::Work::new("probe-sources", "warn-alloc");
+    match host_gcc_major(&work) {
+        Some(major) if major >= 12 => {}
+        other => {
+            eprintln!("chard: warn-alloc: cc is not gcc 12 or later ({other:?}), not read");
+            return;
+        }
+    }
+    let source = write_probe(&work, "warn-alloc", &|s| s.to_owned());
+    let compile = |tag: &str, flags: &[&str]| {
+        let out = Command::new("cc")
+            .env("LC_ALL", "C")
+            .args(flags)
+            .arg("-o")
+            .arg(work.path(tag))
+            .arg(&source)
+            .output()
+            .expect("spawning cc");
+        let stderr = text(&out.stderr);
+        assert!(out.status.success(), "cc {flags:?} failed:\n{stderr}");
+        stderr
+    };
+    let canaries = ["called on unallocated object", "chard_canary_unused"];
+    let checks = probe::find("warn-alloc").expect("the probe").checks;
+    let needle = |id: &str| probe::diag_needles(id).expect("a needle list")[0];
+    for level in ["-O0", "-O2", "-O3"] {
+        let stderr = compile(&format!("all{level}"), &[level, "-Wall"]);
+        for wanted in checks.iter().map(|c| needle(c.id)).chain(canaries) {
+            assert!(
+                stderr.contains(wanted),
+                "cc {level} -Wall drew no {wanted:?}:\n{stderr}"
+            );
+        }
+        // Each check's own controls: its positive words alone draw its warning, and its
+        // negative words after -Wall take that warning away and leave both canaries.
+        for check in checks {
+            let mut on = vec![level];
+            on.extend(check.positive);
+            let stderr = compile(&format!("{}-pos{level}", check.id), &on);
+            assert!(
+                stderr.contains(needle(check.id)),
+                "{}: cc {on:?} drew no {:?}:\n{stderr}",
+                check.id,
+                needle(check.id)
+            );
+            let mut off = vec![level, "-Wall"];
+            off.extend(check.negative);
+            let stderr = compile(&format!("{}-neg{level}", check.id), &off);
+            assert!(
+                !stderr.contains(needle(check.id)) && canaries.iter().all(|c| stderr.contains(c)),
+                "{}: cc {off:?} kept its warning or lost a canary:\n{stderr}",
+                check.id
+            );
+        }
+    }
+}

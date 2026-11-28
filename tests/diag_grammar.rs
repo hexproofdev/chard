@@ -43,6 +43,21 @@ struct Diag {
     clang: &'static [&'static str],
 }
 
+/// Checks whose silence is absence only beside a second canary line, with that line: the
+/// `warn-alloc` probe's stack object handed to its own paired deallocator.
+const SECOND_CANARIES: &[(&str, &str)] = &[
+    (
+        "use-after-free-warned",
+        "{path}:62:5: warning: {q}chard_release{Q} called on unallocated object \
+         {q}chard_stack_cell{Q} [-Wfree-nonheap-object]",
+    ),
+    (
+        "mismatched-dealloc-warned",
+        "{path}:62:5: warning: {q}chard_release{Q} called on unallocated object \
+         {q}chard_stack_cell{Q} [-Wfree-nonheap-object]",
+    ),
+];
+
 const DIAGS: &[Diag] = &[
     Diag {
         id: "warn-all",
@@ -121,6 +136,26 @@ const DIAGS: &[Diag] = &[
         reads: Reads::Presence,
         option: "bidi-chars=",
         gcc: &["found problematic Unicode character {q}U+202E (RIGHT-TO-LEFT OVERRIDE){Q}"],
+        clang: &[],
+    },
+    Diag {
+        id: "use-after-free-warned",
+        reads: Reads::Presence,
+        option: "use-after-free=",
+        gcc: &[
+            "pointer {q}q{Q} used after {q}chard_other_release{Q}",
+            "pointer {q}q{Q} may be used after {q}chard_other_release{Q}",
+        ],
+        clang: &[],
+    },
+    Diag {
+        id: "mismatched-dealloc-warned",
+        reads: Reads::Presence,
+        option: "mismatched-dealloc",
+        gcc: &[
+            "{q}chard_other_release{Q} called on pointer returned from a mismatched \
+             allocation function",
+        ],
         clang: &[],
     },
     Diag {
@@ -233,6 +268,9 @@ struct Written {
     /// The severity the check's own diagnostic line carries, if the line was written.
     target: Option<&'static str>,
     canary: bool,
+    /// Whether the check's second canary ([`SECOND_CANARIES`]) was written, or the check
+    /// has none.
+    second_canary: bool,
 }
 
 fn fill(template: &str, q: (&str, &str), path: &str) -> String {
@@ -283,6 +321,14 @@ fn write_stream(rng: &mut seeded::Rng, diag: &Diag) -> Written {
     if canary {
         blocks.push(1);
     }
+    let second = SECOND_CANARIES
+        .iter()
+        .find(|(id, _)| *id == diag.id)
+        .map(|(_, line)| *line);
+    let second_canary = second.is_none_or(|_| rng.chance(3, 4));
+    if second.is_some() && second_canary {
+        blocks.push(3);
+    }
     let distractors = usize::try_from(rng.below(3)).expect("below 3");
     blocks.extend(std::iter::repeat_n(2, distractors));
     // Any order: the canary before the diagnostic, a link error before both.
@@ -313,6 +359,11 @@ fn write_stream(rng: &mut seeded::Rng, diag: &Diag) -> Written {
                 ));
                 excerpt(rng, &mut lines);
             }
+            3 => {
+                let line = second.expect("block 3 is written only with a second canary");
+                lines.push(fill(line, q, &path));
+                excerpt(rng, &mut lines);
+            }
             _ => {
                 let (template, is_error) = *rng.pick(DISTRACTORS);
                 lines.push(fill(template, q, &path));
@@ -328,14 +379,16 @@ fn write_stream(rng: &mut seeded::Rng, diag: &Diag) -> Written {
         exit_status: i32::from(error),
         target,
         canary,
+        second_canary,
     }
 }
 
 /// The verdict the detectors' doc comments promise for what was written.
 fn expected(diag: &Diag, w: &Written) -> (Outcome, Option<&'static str>) {
     let Some(level) = w.target else {
-        // Silence is absence only over a canary and a clean exit.
-        return if w.canary && w.exit_status == 0 {
+        // Silence is absence only over a canary, the check's second canary where it has one,
+        // and a clean exit.
+        return if w.canary && w.second_canary && w.exit_status == 0 {
             (Outcome::Absent, None)
         } else {
             (Outcome::Indeterminate, None)
@@ -459,6 +512,8 @@ const FLAGS: &[&str] = &[
     "-mbranch-protection=standard",
     "-fcf-protection=full",
     "-Wbidi-chars=any",
+    "-Wuse-after-free",
+    "-Wmismatched-dealloc",
     "-Wl,--no-copy-dt-needed-entries",
     "-Wl,--as-needed",
 ];

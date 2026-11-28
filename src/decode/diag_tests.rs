@@ -1534,3 +1534,99 @@ fn only_the_positive_arms_downgrade_is_the_observable() {
         );
     }
 }
+
+/// gcc 16.2.1's stderr for `probes/warn_alloc.c` under `-Wall`, cut to its warning lines.
+const WARN_ALLOC_CANARY: &str =
+    "warn_alloc.c:53:9: warning: unused variable 'chard_canary_unused' [-Wunused-variable]";
+const WARN_ALLOC_PAIRING: &str = "warn_alloc.c:62:5: warning: 'chard_release' called on \
+                                  unallocated object 'chard_stack_cell' \
+                                  [-Wfree-nonheap-object]";
+const WARN_ALLOC_UAF: &str = "warn_alloc.c:75:12: warning: pointer 'q' used after 'chard_other_release' \
+     [-Wuse-after-free=]";
+const WARN_ALLOC_MISMATCH: &str = "warn_alloc.c:67:5: warning: 'chard_other_release' called \
+                                   on pointer returned from a mismatched allocation \
+                                   function [-Wmismatched-dealloc]";
+/// The notes gcc 16.2.1 prints under the two warnings.
+const WARN_ALLOC_NOTES: &[&str] = &[
+    "warn_alloc.c:66:9: note: returned from 'chard_acquire'",
+    "warn_alloc.c:74:5: note: call to 'chard_other_release' here",
+];
+
+fn alloc_readings(lines: &[&str]) -> (Outcome, Outcome) {
+    let build = diag_build(0, &lines.join("\n"));
+    let macros = BTreeMap::new();
+    let ev = Evidence {
+        macros: &macros,
+        elf: None,
+        build: Some(&build),
+        run: None,
+        workdir: None,
+    };
+    (
+        detect_use_after_free(&ev).outcome,
+        detect_mismatched_dealloc(&ev).outcome,
+    )
+}
+
+#[test]
+fn each_allocator_warning_reads_only_its_own_line() {
+    let all = [
+        WARN_ALLOC_CANARY,
+        WARN_ALLOC_PAIRING,
+        WARN_ALLOC_MISMATCH,
+        WARN_ALLOC_UAF,
+    ];
+    assert_eq!(alloc_readings(&all), (Outcome::Present, Outcome::Present));
+    assert_eq!(
+        alloc_readings(&[WARN_ALLOC_CANARY, WARN_ALLOC_PAIRING, WARN_ALLOC_MISMATCH]),
+        (Outcome::Absent, Outcome::Present)
+    );
+    let mut notes_only = vec![WARN_ALLOC_CANARY, WARN_ALLOC_PAIRING];
+    notes_only.extend(WARN_ALLOC_NOTES);
+    assert_eq!(
+        alloc_readings(&notes_only),
+        (Outcome::Absent, Outcome::Absent),
+        "a note under a warning is neither warning"
+    );
+    assert_eq!(
+        alloc_readings(&[WARN_ALLOC_CANARY, WARN_ALLOC_PAIRING, WARN_ALLOC_UAF]),
+        (Outcome::Present, Outcome::Absent)
+    );
+}
+
+/// The front end's canary alone is the stderr of `-fsyntax-only`, of a profile that
+/// undefines `__GNUC__` and of one that defines `__attribute__` away (gcc 16.2.1): the
+/// pass that would diagnose the constructs did not run or had nothing to diagnose, and
+/// silence there is no `off`.
+#[test]
+fn allocator_silence_without_the_pairing_canary_is_no_reading() {
+    assert_eq!(
+        alloc_readings(&[WARN_ALLOC_CANARY]),
+        (Outcome::Indeterminate, Outcome::Indeterminate)
+    );
+    assert_eq!(
+        alloc_readings(&[WARN_ALLOC_CANARY, WARN_ALLOC_PAIRING]),
+        (Outcome::Absent, Outcome::Absent)
+    );
+    assert_eq!(
+        alloc_readings(&[WARN_ALLOC_PAIRING]),
+        (Outcome::Indeterminate, Outcome::Indeterminate),
+        "the front end's canary is still required"
+    );
+}
+
+#[test]
+fn the_allocator_probe_source_holds_no_needle_and_no_pairing_canary() {
+    let probe = crate::probe::find("warn-alloc").expect("the probe");
+    let source = probe.source.to_lowercase();
+    for needle in USE_AFTER_FREE_NEEDLES
+        .iter()
+        .chain(MISMATCHED_DEALLOC_NEEDLES)
+        .chain(ALLOC_PAIRING_CANARY)
+    {
+        assert!(
+            !source.contains(needle),
+            "the probe's source holds {needle:?}"
+        );
+    }
+}

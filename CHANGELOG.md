@@ -257,6 +257,21 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     compressed `.dynstr` is recorded `unread` under `dynstr` where it is found by name,
     which is where no `DT_STRTAB` lies in a `PT_LOAD` segment. A symbol table, its string
     table and a relocation section are read as stored, compressed or not.
+30. Where a list of check ids is fixed, add `use-after-free-warned` and
+    `mismatched-dealloc-warned`, from the probe `warn-alloc`: whether gcc diagnoses a read
+    through a pointer after its deallocator ran (`-Wuse-after-free`, gcc 12 and later), and a
+    pointer handed to a deallocator that does not match its allocator (`-Wmismatched-dealloc`,
+    gcc 11 and later). Where gcc has the flag, `-Wall` turns it on, so expect `on` in
+    `openssf-tldr` and `off` in `bare`. Where gcc does not know the flag, and under clang,
+    which has neither, the check reads `unsupported`. The allocators are the probe's own,
+    paired by gcc's `malloc` attribute, and `-fno-builtin` moves neither reading. Under
+    `-flto` without `-ffat-lto-objects`, gcc 11.4 to 16.2 give no `-Wmismatched-dealloc` and
+    gcc 12.2 no `-Wuse-after-free`, and those checks read `off`. Silence reads `off` only
+    beside both of the probe's own warnings, an unused variable and a stack object handed to
+    its deallocator (`-Wfree-nonheap-object`, on by default): under `-fsyntax-only`,
+    `-Wno-free-nonheap-object` or a profile that undefines `__GNUC__`, the second is missing
+    and a check that draws no warning reads `indeterminate`. Two defect classes are new,
+    `use-after-free` (CWE-416) and `mismatched-deallocation` (CWE-762). No other check moves.
 
 ## 0.2.0
 

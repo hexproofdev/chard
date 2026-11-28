@@ -143,6 +143,9 @@ pub const BEYOND_THE_GUIDE: &[&str] = &[
     // whose `standard` includes it, read on its own.
     "gcs-macro",
     "gcs-marked",
+    // `-Wuse-after-free` and `-Wmismatched-dealloc`, which gcc's `-Wall` turns on.
+    "use-after-free-warned",
+    "mismatched-dealloc-warned",
 ];
 
 /// Every flag and recommendation of the guide at [`REVISION`].

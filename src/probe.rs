@@ -17,10 +17,10 @@ pub use crate::decode::diag::{DIAG_NEEDLES, DIAG_NEEDLES_EXEMPT, diag_needles};
 use crate::decode::diag::{
     detect_bidi_chars, detect_format_security, detect_hardened_warning,
     detect_implicit_fallthrough, detect_implicit_function_declaration, detect_implicit_int,
-    detect_incompatible_pointer_types, detect_int_conversion, detect_no_copy_dt_needed,
-    detect_pic_shared_link, detect_trampolines, detect_warn_all, detect_warn_conversion,
-    detect_warn_extra, detect_warn_format, detect_warn_format_nonliteral,
-    detect_warn_sign_conversion,
+    detect_incompatible_pointer_types, detect_int_conversion, detect_mismatched_dealloc,
+    detect_no_copy_dt_needed, detect_pic_shared_link, detect_trampolines, detect_use_after_free,
+    detect_warn_all, detect_warn_conversion, detect_warn_extra, detect_warn_format,
+    detect_warn_format_nonliteral, detect_warn_sign_conversion,
 };
 use crate::decode::runtime::{
     detect_auto_var_init, detect_auto_var_init_pattern, detect_bti_enforced, detect_cxx_assertions,
@@ -544,6 +544,16 @@ pub const DEFECTS: &[Defect] = &[
         cwe: Some("CWE-628"),
         summary: "Calling a function with no declaration in scope.",
     },
+    Defect {
+        id: "use-after-free",
+        cwe: Some("CWE-416"),
+        summary: "Using a pointer after the memory it points to was released.",
+    },
+    Defect {
+        id: "mismatched-deallocation",
+        cwe: Some("CWE-762"),
+        summary: "Releasing memory with a function that does not match the one that allocated it.",
+    },
 ];
 
 /// Look a defect class up by id.
@@ -594,6 +604,18 @@ const RSYNC_HARDENING: Reference = Reference {
     kind: ReferenceKind::Incident,
     title: "CVE-2024-12085 disclosure chained into CVE-2024-12084",
     url: "https://www.chainguard.dev/unchained/mitigating-a-rsync-vulnerability-a-lesson-in-compiler-hardening",
+};
+
+const GCC_USE_AFTER_FREE: Reference = Reference {
+    kind: ReferenceKind::RelatedWork,
+    title: "GCC manual: -Wuse-after-free",
+    url: "https://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html#index-Wuse-after-free",
+};
+
+const GCC_MISMATCHED_DEALLOC: Reference = Reference {
+    kind: ReferenceKind::RelatedWork,
+    title: "GCC manual: -Wmismatched-dealloc",
+    url: "https://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html#index-Wmismatched-dealloc",
 };
 
 const FLAGS_DISTRO_TABLE: Reference = Reference {
@@ -4583,6 +4605,93 @@ pub const CORPUS: &[Probe] = &[
         }],
     },
     Probe {
+        id: "warn-alloc",
+        title: "Is misuse of an allocator's pointer diagnosed?",
+        lang: Lang::C,
+        link_mode: LinkMode::Executable,
+        source_name: "warn_alloc.c",
+        source: include_str!("../probes/warn_alloc.c"),
+        link_libs: &[],
+        aux_libs: &[],
+        run_environment: &[],
+        checks: &[
+            Check {
+                id: "use-after-free-warned",
+                flag: "-Wuse-after-free",
+                decoder: Decoder::CompilerDiag {
+                    detect: detector!(detect_use_after_free),
+                    reads: &[],
+                },
+                polarity: Polarity::Harden,
+                observable: "whether a read through a pointer after its deallocator ran draws \
+                             a diagnostic",
+                levels: DIAG_SEVERITY,
+                confidence: Confidence::Medium,
+                positive: &["-Wuse-after-free"],
+                negative: &["-Wno-use-after-free"],
+                defects: &["use-after-free"],
+                observes: Observes::Protection,
+                corroborates: None,
+                regime: Regime::NotOwed(Specific {
+                    reason: "the observable is whether the compiler diagnoses the construct.",
+                    profiles: PROFILES_WITH_FLAGS,
+                    toolchains: &["gcc"],
+                }),
+                measures_toolchain_default: false,
+                references: &[GCC_USE_AFTER_FREE],
+                gate: Gate {
+                    arch: &[],
+                    libc_unsupported: &[],
+                    // clang has no equivalent option: it answers -Wuse-after-free with
+                    // "unknown warning option".
+                    compiler_unsupported: &["clang"],
+                    cxx_stdlib_unsupported: &[],
+                    needs_vm: false,
+                },
+                notes: "gcc 12 and later. The use is unconditional, which -Wuse-after-free=1, \
+                        the bare flag's level, diagnoses. gcc 12.2 does not give the warning \
+                        under -flto without -ffat-lto-objects, so such a build reads off \
+                        there.",
+            },
+            Check {
+                id: "mismatched-dealloc-warned",
+                flag: "-Wmismatched-dealloc",
+                decoder: Decoder::CompilerDiag {
+                    detect: detector!(detect_mismatched_dealloc),
+                    reads: &[],
+                },
+                polarity: Polarity::Harden,
+                observable: "whether handing one allocator's pointer to another's deallocator \
+                             draws a diagnostic",
+                levels: DIAG_SEVERITY,
+                confidence: Confidence::Medium,
+                positive: &["-Wmismatched-dealloc"],
+                negative: &["-Wno-mismatched-dealloc"],
+                defects: &["mismatched-deallocation"],
+                observes: Observes::Protection,
+                corroborates: None,
+                regime: Regime::NotOwed(Specific {
+                    reason: "the observable is whether the compiler diagnoses the construct.",
+                    profiles: PROFILES_WITH_FLAGS,
+                    toolchains: &["gcc"],
+                }),
+                measures_toolchain_default: false,
+                references: &[GCC_MISMATCHED_DEALLOC],
+                gate: Gate {
+                    arch: &[],
+                    libc_unsupported: &[],
+                    // clang has no equivalent option: it answers -Wmismatched-dealloc with
+                    // "unknown warning option".
+                    compiler_unsupported: &["clang"],
+                    cxx_stdlib_unsupported: &[],
+                    needs_vm: false,
+                },
+                notes: "gcc 11 and later. gcc 11.4 to 16.2 do not give the warning under -flto \
+                        without -ffat-lto-objects, so such a build reads off.",
+            },
+        ],
+    },
+    Probe {
         id: "implicit-int",
         title: "Is a declaration with no type specifier an error?",
         lang: Lang::C,
@@ -7047,8 +7156,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_corpus_is_the_size_it_is_published_as() {
-        const PROBES: usize = 55;
-        const CHECKS: usize = 78;
+        const PROBES: usize = 56;
+        const CHECKS: usize = 80;
 
         let manual: usize = CORPUS.iter().map(|p| p.checks.len()).sum();
         assert_eq!(

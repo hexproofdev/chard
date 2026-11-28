@@ -378,6 +378,8 @@ pub const DIAG_NEEDLES: &[(&str, &[&str])] = &[
     ("implicit-fallthrough-warned", FALLTHROUGH_NEEDLES),
     ("trampolines-warned", TRAMPOLINE_NEEDLES),
     ("bidi-chars-any", BIDI_NEEDLES),
+    ("use-after-free-warned", USE_AFTER_FREE_NEEDLES),
+    ("mismatched-dealloc-warned", MISMATCHED_DEALLOC_NEEDLES),
     ("implicit-int-is-error", IMPLICIT_INT_NEEDLES),
     (
         "incompatible-pointer-types-is-error",
@@ -438,6 +440,19 @@ const SIGN_CONVERSION_NEEDLES: &[&str] = &["change the sign", "changes signednes
 const FALLTHROUGH_NEEDLES: &[&str] = &["may fall through", "fall-through between switch labels"];
 const TRAMPOLINE_NEEDLES: &[&str] = &["trampoline generated for nested function"];
 const BIDI_NEEDLES: &[&str] = &["problematic unicode character", "u+202e"];
+/// gcc 12 to 16 say `pointer 'q' used after 'chard_other_release'`, tagged
+/// `[-Wuse-after-free]` by gcc 12 to 15 and `[-Wuse-after-free=]` by gcc 16, which the
+/// detector does not read. gcc 16 words a conditional use `may be used after`, which the
+/// needle covers too. The probe's source and the check's id hold no needle.
+const USE_AFTER_FREE_NEEDLES: &[&str] = &["used after"];
+/// gcc 11 to 16 say `'chard_other_release' called on pointer returned from a mismatched
+/// allocation function`.
+const MISMATCHED_DEALLOC_NEEDLES: &[&str] = &["mismatched allocation function"];
+/// The `warn-alloc` probe's second canary: gcc 11 to 16 say `'chard_release' called on
+/// unallocated object 'chard_stack_cell'` by default (`-Wfree-nonheap-object`), from the
+/// pass that gives the two warnings the probe reads, and only where the probe's
+/// allocator pairing was built.
+const ALLOC_PAIRING_CANARY: &[&str] = &["called on unallocated object"];
 const IMPLICIT_INT_NEEDLES: &[&str] = &["type defaults to", "type specifier missing"];
 const INCOMPATIBLE_POINTER_NEEDLES: &[&str] = &[
     "incompatible pointer type",
@@ -585,6 +600,38 @@ pub(crate) fn detect_bidi_chars(ev: &Evidence<'_>) -> Detection {
     // Not the option name: clang prints "unknown warning option '-Wbidi-chars=any'"
     // while diagnosing nothing.
     diag_presence(ev, BIDI_NEEDLES)
+}
+
+pub(crate) fn detect_use_after_free(ev: &Evidence<'_>) -> Detection {
+    // Not the option name: clang prints "unknown warning option '-Wuse-after-free'"
+    // while diagnosing nothing.
+    alloc_pairing_presence(ev, USE_AFTER_FREE_NEEDLES)
+}
+
+pub(crate) fn detect_mismatched_dealloc(ev: &Evidence<'_>) -> Detection {
+    // Not the option name, for the reason detect_use_after_free gives.
+    alloc_pairing_presence(ev, MISMATCHED_DEALLOC_NEEDLES)
+}
+
+/// [`diag_presence`], where silence is read as absence only beside the probe's second
+/// canary ([`ALLOC_PAIRING_CANARY`]). The first canary is the front end's, and both warnings
+/// come later: under `-fsyntax-only` the later pass does not run, and where the pairing is
+/// not built (a profile that undefines `__GNUC__` or defines `__attribute__` away) there is
+/// nothing for it to diagnose, while the first canary still fires.
+fn alloc_pairing_presence(ev: &Evidence<'_>, needles: &[&str]) -> Detection {
+    let detection = diag_presence(ev, needles);
+    if detection.outcome != Outcome::Absent {
+        return detection;
+    }
+    match ev.build {
+        Some(build) if needle_line(&build.stderr, ALLOC_PAIRING_CANARY).is_some() => detection,
+        _ => Detection::indeterminate(format!(
+            "{} (neither the diagnostic nor the probe's second canary, a stack object handed \
+             to its own paired deallocator, was emitted: the pairing was not built or the \
+             pass that diagnoses it did not run, so silence cannot be read as absence)",
+            detection.observed
+        )),
+    }
 }
 
 pub(crate) fn detect_implicit_int(ev: &Evidence<'_>) -> Detection {
