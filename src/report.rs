@@ -289,7 +289,8 @@ pub mod flags_source {
     /// some. `none` is what makes a report a measurement of compiled-in defaults, so a `bare`
     /// run through a clang that auto-loads `<triple>.cfg` is published under this value
     /// instead: a hardening flag a distribution adds to the file would otherwise be credited
-    /// to the compiler. chard does not read the file; `toolchain.config_files` names it.
+    /// to the compiler. chard does not open the file: `toolchain.config_files` names it, and
+    /// `toolchain.config_added` lists what the driver adds to the compile command with it.
     pub const DRIVER_CONFIG: &str = "driver-config-file";
 
     /// Every value `profile.flags_source` can take, held to the schema in both directions
@@ -17182,6 +17183,9 @@ pub fn inputs_of(report: &Report) -> InputIdentity<'_> {
         cxx_driver,
         configure_args,
         config_files,
+        // What the driver lists with each of those files against without it: evidence
+        // beside the list above, which is the input.
+        config_added: _,
         // Diagnostics about the queries `version_raw`, `target_triple` and `config_files`
         // are read from.
         query_failures: _,
@@ -28560,6 +28564,7 @@ mod tests {
             cxx_driver: Some("g++".to_owned()),
             configure_args: Some("--enable-default-pie".to_owned()),
             config_files: Vec::new(),
+            config_added: Vec::new(),
             query_failures: Vec::new(),
             linker: linker("bfd"),
             target: None,

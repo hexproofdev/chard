@@ -228,7 +228,7 @@ fn query_or_record(
             .iter()
             .map(|s| (*s).to_owned()),
     );
-    let stderr = listing_or_record(driver, &args, &under(flags), Path::new(""))?;
+    let stderr = listing_or_record(driver, &args, &under(flags), Path::new(""), None)?;
     parse(&stderr).ok_or_else(|| {
         (
             format!(
@@ -299,8 +299,9 @@ pub(crate) fn under_named(flags: &[String], what: &str) -> String {
 /// not one to read. `under` is the phrase naming those flags in the sentence, rendered by
 /// the caller through [`under`] or [`under_named`]. Shared with
 /// [`crate::compile_inputs::query`], [`crate::overridden::query`],
-/// `toolchain::read_link_line`, [`crate::forced::behind`] and [`crate::invocation::read`], so
-/// every reader reads a listing under one rule.
+/// `toolchain::read_link_line`, [`crate::forced::behind`], [`crate::invocation::read`] and,
+/// through [`listing_from`], [`crate::invocation::config_added`], so every reader reads a
+/// listing under one rule.
 ///
 /// # Errors
 ///
@@ -313,19 +314,40 @@ pub(crate) fn listing(
     under: &str,
     workdir: &Path,
 ) -> Result<String, String> {
-    listing_or_record(driver, args, under, workdir).map_err(|(why, _)| why)
+    listing_or_record(driver, args, under, workdir, None).map_err(|(why, _)| why)
+}
+
+/// [`listing`], with the driver run from `cwd` and not from this process's directory: a
+/// compile command can hold the directory the driver ran in, and a listing whose words are
+/// published must not vary with where chard was started.
+///
+/// # Errors
+///
+/// As [`listing`].
+pub(crate) fn listing_from(
+    driver: &Path,
+    args: &[String],
+    under: &str,
+    workdir: &Path,
+    cwd: &Path,
+) -> Result<String, String> {
+    listing_or_record(driver, args, under, workdir, Some(cwd)).map_err(|(why, _)| why)
 }
 
 /// [`listing`], keeping beside the sentence the record of a query the driver ran and
-/// failed, whose stderr says what it refused.
+/// failed, whose stderr says what it refused. The driver runs from `cwd` where one is given.
 fn listing_or_record(
     driver: &Path,
     args: &[String],
     under: &str,
     workdir: &Path,
+    cwd: Option<&Path>,
 ) -> Result<String, (String, Option<Box<compile::BuildRecord>>)> {
-    let record = compile::capture(driver, args)
-        .map_err(|why| (format!("the driver did not answer -### ({why:#})"), None))?;
+    let record = match cwd {
+        Some(cwd) => compile::capture_in(driver, args, cwd),
+        None => compile::capture(driver, args),
+    }
+    .map_err(|why| (format!("the driver did not answer -### ({why:#})"), None))?;
     if record.succeeded() {
         return Ok(record.stderr);
     }

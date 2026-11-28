@@ -522,7 +522,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "The words of the compile command `driver` lists for an empty compile (`-### -x c /dev/null -S -o /dev/null`) that the command `around` lists for the same compile does not hold as often, in the order listed, a `-D` or `-U` joined to its operand. Words as the compiler is handed them: an option standing for others, such as `-fhardened`, is not expanded. Empty where the wrapper added no word to the compile command in the environment it ran in. A word the wrapper removes or replaces does not show, beyond the replacing word itself. An option the driver consumes itself, such as `-specs=`, is not on the compile command; the files it read are in `config_files`. Never beside `added_unread`."
+              "description": "The words of the compile command `driver` lists for an empty compile (`-### -x c /dev/null -S -o /dev/null`) that the command `around` lists for the same compile does not hold as often, in the order listed, a `-D` or `-U` joined to its operand. Words as the compiler is handed them: an option standing for others, such as `-fhardened`, is not expanded. Empty where the wrapper added no word to the compile command in the environment it ran in. A word the wrapper removes or replaces does not show, beyond the replacing word itself. An option the driver consumes itself, such as `-specs=`, is not on the compile command; the files it read are in `config_files`, and `config_added` says which of these words each file adds. Never beside `added_unread`."
             },
             "added_unread": {
               "type": "string",
@@ -551,7 +551,46 @@
           "items": {
             "type": "string"
           },
-          "description": "The configuration files the driver announced loading in `-v` (clang's `Configuration file:`, gcc's `Reading specs from`), a distribution-defaults mechanism `--version` does not show. Where the list is non-empty, a `bare` column's `profile.flags_source` reads `driver-config-file`."
+          "description": "The configuration files the driver announced loading in `-v` (clang's `Configuration file:`, gcc's `Reading specs from`), a distribution-defaults mechanism `--version` does not show. Where the list is non-empty, a `bare` column's `profile.flags_source` reads `driver-config-file`. What each file adds to the compile command is in `config_added`."
+        },
+        "config_added": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "file"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "The file, as `config_files` names it."
+              },
+              "added": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The words of the compile command listed with the file that an in-order comparison with the command listed without it leaves unmatched, each word one element, a `-D` or `-U` joined to its operand. Take these words out of the command listed with the file and `removed`'s out of the command listed without it, and the same words are left in the same order; a word both commands hold in another place is in both lists. In one case a matched word is listed too: where the word after an option both commands hold is replaced, the option stands ahead of the new word here and ahead of the old one in `removed` (`-target-cpu`, `x86-64-v2`). Words as the compiler is handed them, clang's `-cc1` words among them, as clang 23 lists `-stack-protector 2` for a file that holds `-fstack-protector-strong`: an option standing for others, such as `-fhardened`, is not expanded. Empty where the file adds no word to that one command, the empty C compile with no optimization flag: a word the file adds only under another option, for another language or for an input does not show. Never beside `added_unread`."
+              },
+              "removed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The reverse of `added`, in the same form: the words of the compile command listed without the file that the comparison leaves unmatched. Never beside `added_unread`."
+              },
+              "evidence": {
+                "type": "string",
+                "description": "The driver that was listed, the word it was listed with and without, and for clang the word both listings were made under. Never beside `added_unread`."
+              },
+              "added_unread": {
+                "type": "string",
+                "description": "Why there are not two listings to compare, for example: the driver reads the file on a listing no word of which names it, as gcc reads a `specs` file in its own directory, so no listing is without the file; the driver refuses a word, as clang 14 refuses `--no-default-config`; the listing with the file does not announce it; the driver announced the file by a relative name, which names no one file to hand back; a listing holds no one compile command, or one of more than 2048 words; the toolchain is neither gcc nor clang; or the file is past the sixteenth of `config_files`. It says nothing of what the file adds. Never beside `added`, `removed` or `evidence`."
+              }
+            }
+          },
+          "description": "What each file of `config_files` adds to the compile command, one entry for each file, in their order, read from two listings and not from the file, which chard does not open. The driver lists an empty compile (`-### -x c /dev/null -S -o /dev/null`), run from the root directory, with the file alone and again without it: clang under `--no-default-config`, with and without `--config=` and the file; gcc with and without `-specs=` and the file. Where `driver` is a wrapper the driver listed is `wrapper.around`, since the wrapper names the file on the command line it builds; what such a file adds to this compile is among `wrapper.added` too. Each entry is its file alone: where one file's words turn on another's, as a gcc specs file can test for an option another adds, what the two add together is in neither entry. A file another includes is followed by the driver, and its words are in the including file's entry; it has an entry of its own only where the driver announces it, as gcc 14 announces a specs file's `%include` and clang 23 does not announce a configuration file's `@` include. Words of the compile command only: what a file adds to a link does not show. Evidence only: chard decides nothing by it, classes no word as hardening, and `run.inputs_sha256` does not digest it. Absent where `config_files` is."
         },
         "linker": {
           "$ref": "#/$defs/linker",
@@ -986,7 +1025,7 @@
             "user",
             "driver-config-file"
           ],
-          "description": "`none`: no flag was passed and the driver loaded no configuration file, so the report measures compiled-in defaults; `driver-config-file`: no flag was passed but the driver loaded one (toolchain.config_files), whose flags chard does not read and would otherwise credit to the compiler. `chard-enabling-condition`: chard passed a flag that grants no hardening but is needed to observe some (-O2 alone), so a reader does not credit it to the distribution, and toolchain_note names any configuration file behind it."
+          "description": "`none`: no flag was passed and the driver loaded no configuration file, so the report measures compiled-in defaults; `driver-config-file`: no flag was passed but the driver loaded one (toolchain.config_files), whose flags would otherwise be credited to the compiler; chard does not open the file, and toolchain.config_added says what the driver adds to an empty compile's command with it, or why that could not be listed. `chard-enabling-condition`: chard passed a flag that grants no hardening but is needed to observe some (-O2 alone), so a reader does not credit it to the distribution, and toolchain_note names any configuration file behind it."
         },
         "guide_revision": {
           "type": "string",

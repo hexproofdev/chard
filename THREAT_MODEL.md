@@ -5,9 +5,11 @@
 chard answers one question: which hardening flags a toolchain actually applied. It compiles
 programs and reads what came out. So chard runs your compiler with your privileges, and it reads
 binaries it did not build. Where the driver's own listing names another driver behind it, chard
-runs that one too, for `--version`, an empty `-###` listing and, where a wrapper forces a flag,
-the control builds: it is the program the wrapper itself runs, named by an absolute path and run
-in the same cleared environment.
+runs that one too, for `--version`, an empty `-###` listing, that listing again with each
+configuration file the driver announced named on the command line and, where a wrapper forces
+a flag, the control builds: it is the program the wrapper itself runs, named by an absolute
+path and run in the same cleared environment. chard hands such a file's path back to the
+driver and does not open the file.
 
 **chard is an instrument, not a boundary.** Its controls withhold a verdict where a
 probe cannot tell a flag on from off, so a compiler that no longer responds to a flag does not

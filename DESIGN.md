@@ -323,6 +323,15 @@ part read from the driver itself. chard decides no verdict by these keys.
   the replacing word. `wrapper.added_unread` stands in its place where the two compile commands
   could not be compared. The specs and configuration files a driver read are in `config_files`.
 - `wrapper_unread` says why the listing could not tell. It never means there is no wrapper.
+- `config_added` says what each file of `config_files`, alone, adds to that compile command
+  (`added`) and takes from it (`removed`). chard opens no file: the driver lists the empty
+  compile with the file and again without it, clang under `--no-default-config` with and
+  without `--config=`, gcc with and without `-specs=`, and behind a wrapper the driver listed
+  is the one behind. The two commands are compared word by word, in order. So a file the
+  driver includes is followed; what a file adds to a link, or only under an
+  optimization flag or for C++, does not show. `added_unread` stands in their place where
+  there are not two listings to compare, as where gcc reads a `specs` file from its own
+  directory with no word naming it, or clang 14 refuses `--no-default-config`.
 
 The compiler runs in a cleared environment, so a default a wrapper takes from the environment
 is not in the reading. Where the driver is a wrapper, a warning says so and names `--env`, which

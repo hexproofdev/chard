@@ -220,6 +220,17 @@ a value's type or meaning, raises `chard_schema`. The CLI's contract states this
     `__clang__`, or undefines `__clang_major__` under clang, gets no reading of the check, where
     0.2.0 read it: it reads `indeterminate` under `macro-supplied-by-profile`, or
     `probe-invalid` where the macros take the probe to the branch with no witness.
+27. Where the driver announces a configuration file (`toolchain.config_files`), expect a new
+    key beside it, `toolchain.config_added`: for each file, the words the driver adds to the
+    compile command with that file alone (`added`) and the words it then leaves out
+    (`removed`), or why the two could not be listed (`added_unread`). chard opens no file. The
+    driver lists an empty C compile with the file and again without it, clang under
+    `--no-default-config` with and without `--config=`, gcc with and without `-specs=`, and
+    behind a wrapper the driver listed is `toolchain.wrapper.around`, so a specs file a wrapper
+    names is read apart from the wrapper. A word a file adds only under an optimization flag,
+    for C++ or to a link does not show. A `specs` file gcc reads from its own directory and a
+    clang that refuses `--no-default-config` read `added_unread`. No verdict and no
+    `profile.flags_source` moves.
 
 ## 0.2.0
 

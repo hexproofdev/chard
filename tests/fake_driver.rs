@@ -14554,6 +14554,233 @@ exec "$REAL" "$@""#
     }
 }
 
+/// The entry of `toolchain.config_added` for `file`, after holding the key to its shape
+/// ([`config_added_entries`]).
+fn config_added_for<'a>(report: &'a Value, file: &str, at: &str) -> &'a Value {
+    config_added_entries(report, at)
+        .iter()
+        .find(|entry| entry["file"] == file)
+        .unwrap_or_else(|| panic!("{at}: {file} has an entry: {}", report["toolchain"]))
+}
+
+/// The entries of `toolchain.config_added`, held to the key's shape: an entry for each file
+/// of `toolchain.config_files`, in their order, and each either read (`added`, `removed` and
+/// `evidence`) or unread (`added_unread`), never both.
+fn config_added_entries<'a>(report: &'a Value, at: &str) -> &'a [Value] {
+    let toolchain = &report["toolchain"];
+    let files: Vec<&str> = toolchain["config_files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: the driver announces a file: {toolchain}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let entries = toolchain["config_added"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: an entry a file: {toolchain}"));
+    let named: Vec<&str> = entries.iter().filter_map(|e| e["file"].as_str()).collect();
+    assert_eq!(named, files, "{at}: {toolchain}");
+    for entry in entries {
+        let read = entry["added"].is_array()
+            && entry["removed"].is_array()
+            && entry["evidence"].is_string();
+        let nothing_read = ["added", "removed", "evidence"]
+            .iter()
+            .all(|key| entry[*key].is_null());
+        assert!(
+            (read && entry["added_unread"].is_null())
+                || (nothing_read && entry["added_unread"].is_string()),
+            "{at}: {entry}"
+        );
+    }
+    entries
+}
+
+/// A clang's compile command holds the directory the driver ran in. A file that sets that
+/// word reads as adding its own and removing the root directory's, where the listings are
+/// made, and never the directory chard was started in.
+fn assert_clang_listings_hold_no_start_directory(dir: &Path, real: &str, host_path: &OsStr) {
+    const SETS_DIRECTORY: &str = "-fdebug-compilation-dir=/chard-fixed";
+    let file = dir.join("directory.cfg");
+    std::fs::write(&file, format!("{SETS_DIRECTORY}\n")).expect("the configuration file");
+    let file = file.display().to_string();
+    let wrapper = fake_driver_named(
+        dir,
+        "names-directory",
+        real,
+        &format!(r#"exec "$REAL" --config='{file}' "$@""#),
+    );
+    let report = measure_invoked(wrapper.as_os_str(), &dir.join("run-directory"), host_path);
+    let at = format!("clang through {}", wrapper.display());
+    let entry = config_added_for(&report, &file, &at);
+    assert_eq!(
+        entry["added"],
+        serde_json::json!([SETS_DIRECTORY]),
+        "{at}: {entry}"
+    );
+    let removed: Vec<&str> = entry["removed"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: {entry}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        removed.is_empty() || removed == ["-fdebug-compilation-dir=/"],
+        "{at}: the listing without the file was made in the root directory: {entry}"
+    );
+}
+
+/// The word the configuration file below holds, which gcc and clang hand to the compile as a
+/// `-D` and its operand, and the one the wrapper naming the file appends itself.
+const FILE_WORD: &str = "-DCHARD_FROM_FILE=1";
+const NAMING_WRAPPERS_WORD: &str = "-DCHARD_FROM_WRAPPER=1";
+
+/// The report says what a configuration file adds to the compile command, for gcc and for
+/// clang where each is on `PATH`. A wrapper that names a file, a specs file for gcc and a
+/// configuration file for clang, and appends a word of its own: `toolchain.wrapper.added`
+/// holds both words, and the file's entry of `toolchain.config_added` holds the file's word
+/// alone, read from the driver behind the wrapper. A file the driver announces and cannot
+/// be handed reads `added_unread`. A driver that announces no file has no key.
+#[test]
+fn the_report_says_what_a_configuration_file_adds_to_the_compile_command() {
+    if !can_run("that the report says what a configuration file adds to the compile command") {
+        return;
+    }
+    let work = common::Work::new("fakedriver", "config-added");
+    let host_path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["gcc", "clang"] {
+        let arm = format!("what a configuration file adds under {name}");
+        let host_path = std::env::join_paths(std::env::split_paths(&host_path).filter(|dir| {
+            std::fs::canonicalize(dir.join(name))
+                .map_or(true, |real| real.file_name().is_none_or(|n| n != "ccache"))
+        }))
+        .expect("a PATH");
+        let Some(real) = resolved_on(&host_path, name) else {
+            common::capability_gap(&arm, &format!("no {name} on PATH"));
+            continue;
+        };
+        let dir = work.dir().join(name);
+        std::fs::create_dir_all(&dir).expect("a directory for the compiler's wrappers");
+        let real_text = real.display().to_string();
+        let script = |file: &str, body: &str| fake_driver_named(&dir, file, &real_text, body);
+        let measured = |cc: &Path, run: &str| {
+            measure_invoked(cc.as_os_str(), &dir.join(format!("run-{run}")), &host_path)
+        };
+
+        let plain = measured(&real, "plain");
+        if plain["toolchain"]["kind"] != name {
+            common::capability_gap(
+                &arm,
+                &format!("the {name} on PATH is {}", plain["toolchain"]["kind"]),
+            );
+            continue;
+        }
+        // The host's own compiler may load a file of its distribution's.
+        if plain["toolchain"]["config_files"].is_null() {
+            assert!(
+                plain["toolchain"]["config_added"].is_null(),
+                "{name}: {}",
+                plain["toolchain"]
+            );
+        } else {
+            config_added_entries(&plain, &format!("{name} itself"));
+        }
+
+        let (file, text, naming, announcement) = if name == "gcc" {
+            (
+                dir.join("words.spec"),
+                format!("*self_spec:\n+ {FILE_WORD}\n\n"),
+                "-specs=",
+                "Reading specs from",
+            )
+        } else {
+            (
+                dir.join("words.cfg"),
+                format!("{FILE_WORD}\n"),
+                "--config=",
+                "Configuration file:",
+            )
+        };
+        std::fs::write(&file, text).expect("the configuration file");
+        let file = file.display().to_string();
+        let names = script(
+            "names",
+            &format!(r#"exec "$REAL" {naming}'{file}' "$@" {NAMING_WRAPPERS_WORD}"#),
+        );
+        let report = measured(&names, "names");
+        let at = format!("{name} through {}", names.display());
+        let entry = config_added_for(&report, &file, &at);
+        if name == "clang"
+            && entry["added_unread"]
+                .as_str()
+                .is_some_and(|why| why.contains("--no-default-config"))
+        {
+            common::capability_gap(&arm, "this clang has no --no-default-config");
+            continue;
+        }
+        assert_file_word_read_apart(&report, entry, &format!("{naming}{file}"), &at);
+        if name == "clang" {
+            assert_clang_listings_hold_no_start_directory(&dir, &real_text, &host_path);
+        }
+
+        // A file the driver announces on `-v` and no driver can be handed.
+        let absent = dir.join("absent").display().to_string();
+        let announces = script(
+            "announces",
+            &format!(
+                r#"case " $* " in
+  *" -v "*)
+    "$REAL" "$@"
+    status=$?
+    echo "{announcement} {absent}" >&2
+    exit $status ;;
+esac
+exec "$REAL" "$@""#
+            ),
+        );
+        let report = measured(&announces, "announces");
+        let at = format!("{name} through {}", announces.display());
+        let entry = config_added_for(&report, &absent, &at);
+        assert!(
+            entry["added_unread"]
+                .as_str()
+                .is_some_and(|why| why.contains(&format!("{naming}{absent}"))),
+            "{at}: {entry}"
+        );
+    }
+}
+
+/// `entry`, the file's of `toolchain.config_added`, holds the file's word alone, read from
+/// the driver behind the wrapper by the word `named` that hands it the file, and
+/// `toolchain.wrapper.added` holds the file's word and the wrapper's own.
+fn assert_file_word_read_apart(report: &Value, entry: &Value, named: &str, at: &str) {
+    assert_eq!(
+        entry["added"],
+        serde_json::json!([FILE_WORD]),
+        "{at}: {entry}"
+    );
+    assert_eq!(entry["removed"], serde_json::json!([]), "{at}: {entry}");
+    let wrapper = &report["toolchain"]["wrapper"];
+    let around = wrapper["around"].as_str().expect("the driver behind");
+    assert!(
+        entry["evidence"].as_str().is_some_and(|how| how
+            .contains(&format!("the driver behind the wrapper, {around}"))
+            && how.contains(named)),
+        "{at}: {entry}"
+    );
+    let mut wrapped: Vec<&str> = wrapper["added"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: the wrapper's words are read: {wrapper}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    wrapped.sort_unstable();
+    assert_eq!(
+        wrapped,
+        [FILE_WORD, NAMING_WRAPPERS_WORD],
+        "{at}: {wrapper}"
+    );
+}
+
 /// A word set after a negative control's is named on the arm that shows it, and what the
 /// cell reads turns on the driver behind the named one. Where the compiler behind a wrapper
 /// builds a control that does not show the observable (`appended`, `appended-argv`), the

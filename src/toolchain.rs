@@ -235,6 +235,10 @@ pub struct Detected {
     /// attributes a `bare` column to when the list is non-empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub config_files: Vec<String>,
+    /// What each of `config_files` adds to the compile command, one entry for each file, in
+    /// their order ([`crate::invocation::config_added`]). Evidence, and not an input.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub config_added: Vec<crate::invocation::ConfigAdded>,
     /// Not serialized here: the driver queries whose output `answered` refused, each a
     /// warning in the report's diagnostics. Empty where every query exited 0 with its
     /// output whole.
@@ -4895,6 +4899,9 @@ pub fn detect(driver_name: &str, work: &Path, emit_macros: bool) -> Result<Detec
         .map_or((None, Vec::new()), |r| parse_verbose(&r.stderr));
 
     let cxx_driver_path = compile::cxx_driver_for(&driver_path);
+    let wrapper = crate::invocation::read(kind, &driver_path);
+    let config_added =
+        crate::invocation::config_added(kind, &driver_path, wrapper.as_ref(), &config_files);
 
     Ok(Detected {
         kind,
@@ -4904,10 +4911,11 @@ pub fn detect(driver_name: &str, work: &Path, emit_macros: bool) -> Result<Detec
         driver: driver_path.display().to_string(),
         driver_resolved: resolved_path(&driver_path),
         driver_search,
-        wrapper: crate::invocation::read(kind, &driver_path),
+        wrapper,
         cxx_driver: cxx_driver_path.as_ref().map(|p| p.display().to_string()),
         configure_args,
         config_files,
+        config_added,
         query_failures,
         // The driver's default; `Detected::link_with` replaces it once the profile is
         // known, when the profile selects another.
@@ -8180,6 +8188,7 @@ mod tests {
             cxx_driver: cxx_driver.as_ref().map(|p| p.display().to_string()),
             configure_args: None,
             config_files: Vec::new(),
+            config_added: Vec::new(),
             query_failures: Vec::new(),
             linker: Linker {
                 kind: "sentinel".to_owned(),

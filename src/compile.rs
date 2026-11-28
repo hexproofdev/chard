@@ -1293,6 +1293,16 @@ pub fn capture(program: &Path, args: &[String]) -> Result<BuildRecord> {
     invoke(program, args)
 }
 
+/// [`capture`], run from `cwd`: for a query whose answer holds the directory it ran in, as
+/// clang's compile command does, where the answer is published.
+///
+/// # Errors
+///
+/// As [`capture`], and when a relative `program` cannot be made absolute.
+pub fn capture_in(program: &Path, args: &[String], cwd: &Path) -> Result<BuildRecord> {
+    invoke_with_timeout(program, args, Some(cwd), INVOKE_TIMEOUT, DRAIN_GRACE)
+}
+
 /// Compile and link `source` into `out`, with `flags` inserted before it.
 ///
 /// # Errors
