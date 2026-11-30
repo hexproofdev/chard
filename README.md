@@ -5,6 +5,10 @@
 [![crates.io](https://img.shields.io/crates/v/chard)](https://crates.io/crates/chard)
 [![license](https://img.shields.io/crates/l/chard)](LICENSE)
 
+[chard.page](https://chard.page/) has chard's readings of the compilers that distributions,
+container and build images, Oracle Cloud and GitHub's hosted runners ship: a row is one
+compiler at `-O2` with no other flags, on one OS release and architecture.
+
 chard measures which hardening protections a C and C++ toolchain applies. It builds small probe
 programs with your gcc or clang, runs them, and reads the binaries it built. It measures hosted
 userspace builds against a libc, not freestanding targets such as a kernel.

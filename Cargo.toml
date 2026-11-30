@@ -27,6 +27,7 @@ license = "BSD-3-Clause"
 readme = "README.md"
 description = "chard: empirical measurement of which C/C++ hardening flags a toolchain actually applies. Measures artifacts and behavior, not packaging specs."
 repository = "https://github.com/hexproofdev/chard"
+homepage = "https://chard.page/"
 keywords = ["hardening", "compiler", "elf", "security", "toolchain"]
 categories = ["command-line-utilities", "development-tools"]
 # The published crate is the tree less `/fuzz`, so `cargo test` in an unpacked crate runs the
